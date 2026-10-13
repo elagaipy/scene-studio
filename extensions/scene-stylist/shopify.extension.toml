@@ -1,0 +1,5 @@
+name = "Scene Stylist"
+type = "theme"
+uid = "b27e4057-b03d-f00f-83ec-4ab4b98dbe706593678a"
+
+# Shopify CLI assigns uid when this extension is linked/deployed for your app.

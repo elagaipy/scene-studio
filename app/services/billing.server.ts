@@ -1,0 +1,791 @@
+import type { Shop } from "@prisma/client";
+import { PLANS, getPlan } from "../domain/plans";
+import { isDemoShop } from "../domain/demo";
+
+export const ACTIVE_SUBSCRIPTION_QUERY = `query ActiveSubscription($appId: ID!, $shopId: ID!) {
+  activeSubscription(appId: $appId, shopId: $shopId) {
+    billingPeriod
+    cancelAtEndOfCycle
+    trialEndsAt
+    currentBillingCycle { startTime endTime }
+    items {
+      handle
+      description
+      price {
+        __typename
+        active
+        currency
+        ... on FlatRatePrice { amount }
+        ... on TieredPrice { tiersMode tiers { upTo amountPerUnit amount } }
+      }
+      usage { quantity cost { amount currencyCode } }
+    }
+    pendingUpdate { billingPeriod items { handle } }
+  }
+}`;
+
+export class BillingConfigurationError extends Error {}
+export class BillingUnavailableError extends Error {}
+
+function environment(name: string): string {
+  const value = process.env[name];
+  if (!value)
+    throw new BillingConfigurationError(`Configure ${name} on the server.`);
+  return value;
+}
+
+export function validShopDomain(domain: string): string {
+  const normalized = domain.toLowerCase();
+  if (
+    !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopify\.com$/.test(normalized)
+  ) {
+    throw new BillingConfigurationError("Invalid Shopify shop domain.");
+  }
+  return normalized;
+}
+
+export function pricingUrl(domain: string, planKey?: string): string {
+  const normalized = validShopDomain(domain);
+  if (planKey && !Object.hasOwn(PLANS, planKey))
+    throw new BillingConfigurationError("Unknown plan.");
+  const handle = environment("SHOPIFY_APP_HANDLE");
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,127}[a-z0-9])?$/.test(handle)) {
+    throw new BillingConfigurationError(
+      "SHOPIFY_APP_HANDLE must be your real app handle.",
+    );
+  }
+  // Shopify documents plan_handle on return, not an outgoing preselection parameter.
+  return `https://admin.shopify.com/store/${normalized.slice(0, -".myshopify.com".length)}/charges/${handle}/pricing_plans`;
+}
+
+type PartnerPrice =
+  | {
+      active: boolean;
+      currency: string;
+      __typename: "FlatRatePrice";
+      amount: string;
+    }
+  | {
+      active: boolean;
+      currency: string;
+      __typename: "TieredPrice";
+      tiersMode: string;
+      tiers: { upTo: number | null; amount: string; amountPerUnit: string }[];
+    };
+type PartnerSubscription = {
+  billingPeriod: string;
+  cancelAtEndOfCycle: boolean;
+  trialEndsAt: string | null;
+  currentBillingCycle: { startTime: string; endTime: string } | null;
+  items: { handle: string; price: PartnerPrice }[];
+};
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** Decode conservatively: malformed/errored transport must not activate free access. */
+export function decodeActiveSubscription(
+  body: unknown,
+): PartnerSubscription | null {
+  const response = record(body);
+  if (
+    !response ||
+    (response.errors !== undefined &&
+      (!Array.isArray(response.errors) || response.errors.length > 0))
+  ) {
+    throw new BillingUnavailableError(
+      "Shopify could not confirm this subscription. Please retry.",
+    );
+  }
+  const data = record(response.data);
+  if (!data || !Object.hasOwn(data, "activeSubscription")) {
+    throw new BillingUnavailableError("Invalid Shopify subscription response.");
+  }
+  if (data.activeSubscription === null) return null;
+  const subscription = record(data.activeSubscription);
+  if (
+    !subscription ||
+    typeof subscription.billingPeriod !== "string" ||
+    typeof subscription.cancelAtEndOfCycle !== "boolean" ||
+    !(
+      subscription.trialEndsAt === null ||
+      typeof subscription.trialEndsAt === "string"
+    ) ||
+    !Array.isArray(subscription.items) ||
+    subscription.items.length === 0
+  ) {
+    throw new BillingUnavailableError("Invalid Shopify subscription response.");
+  }
+  const cycle =
+    subscription.currentBillingCycle === null
+      ? null
+      : record(subscription.currentBillingCycle);
+  if (
+    subscription.currentBillingCycle !== null &&
+    (!cycle ||
+      typeof cycle.startTime !== "string" ||
+      typeof cycle.endTime !== "string")
+  ) {
+    throw new BillingUnavailableError("Invalid Shopify billing cycle.");
+  }
+  const items = subscription.items.map((value) => {
+    const item = record(value),
+      price = record(item?.price);
+    if (
+      !item ||
+      typeof item.handle !== "string" ||
+      !price ||
+      typeof price.active !== "boolean" ||
+      typeof price.currency !== "string" ||
+      typeof price.__typename !== "string"
+    ) {
+      throw new BillingUnavailableError("Invalid Shopify subscription item.");
+    }
+    const common = { active: price.active, currency: price.currency };
+    if (
+      price.__typename === "FlatRatePrice" &&
+      typeof price.amount === "string"
+    ) {
+      return {
+        handle: item.handle,
+        price: {
+          ...common,
+          __typename: "FlatRatePrice" as const,
+          amount: price.amount,
+        },
+      };
+    }
+    if (
+      price.__typename === "TieredPrice" &&
+      typeof price.tiersMode === "string" &&
+      Array.isArray(price.tiers)
+    ) {
+      const tiers = price.tiers.map((entry) => {
+        const tier = record(entry);
+        if (
+          !tier ||
+          !(
+            tier.upTo === null ||
+            (typeof tier.upTo === "number" && Number.isSafeInteger(tier.upTo))
+          ) ||
+          typeof tier.amount !== "string" ||
+          typeof tier.amountPerUnit !== "string"
+        ) {
+          throw new BillingUnavailableError(
+            "Invalid Shopify usage pricing tier.",
+          );
+        }
+        return {
+          upTo: tier.upTo as number | null,
+          amount: tier.amount,
+          amountPerUnit: tier.amountPerUnit,
+        };
+      });
+      return {
+        handle: item.handle,
+        price: {
+          ...common,
+          __typename: "TieredPrice" as const,
+          tiersMode: price.tiersMode,
+          tiers,
+        },
+      };
+    }
+    throw new BillingUnavailableError(
+      "Unsupported Shopify subscription price.",
+    );
+  });
+  return {
+    billingPeriod: subscription.billingPeriod,
+    cancelAtEndOfCycle: subscription.cancelAtEndOfCycle,
+    trialEndsAt: subscription.trialEndsAt,
+    currentBillingCycle: cycle
+      ? {
+          startTime: cycle.startTime as string,
+          endTime: cycle.endTime as string,
+        }
+      : null,
+    items,
+  };
+}
+
+export type SubscriptionSnapshot = {
+  planKey: string;
+  imageLimit: number;
+  createdAt: Date;
+  periodStart: Date;
+  periodEnd: Date;
+  hasUsage?: boolean;
+};
+export type SubscriptionPatch = {
+  planKey: string;
+  subscriptionStatus:
+    "active" | "trial" | "cancelled" | "reconciliation_required";
+  subscriptionSyncedAt: Date;
+  periodStart?: Date;
+  periodEnd?: Date;
+  imageLimit?: number;
+  widgetEnabled?: boolean;
+};
+
+export function configuredPlanHandles(): Record<string, string> {
+  return Object.fromEntries(
+    Object.keys(PLANS).map((key) => [
+      key,
+      process.env[`SHOPIFY_PLAN_${key.toUpperCase()}_HANDLE`] || key,
+    ]),
+  );
+}
+
+function decimalCents(amount: string): number {
+  if (!/^\d{1,12}(?:\.\d+)?$/.test(amount))
+    throw new BillingConfigurationError("Invalid Shopify price amount.");
+  const [whole, fraction = ""] = amount.split(".");
+  if (
+    fraction
+      .slice(2)
+      .split("")
+      .some((digit) => digit !== "0")
+  ) {
+    throw new BillingConfigurationError(
+      "The Shopify price cannot be represented by the app's cent-based budget.",
+    );
+  }
+  const cents =
+    Number(whole) * 100 + Number(fraction.padEnd(2, "0").slice(0, 2));
+  if (!Number.isSafeInteger(cents))
+    throw new BillingConfigurationError("Invalid Shopify price amount.");
+  return cents;
+}
+
+function noChargeTestShop(domain?: string): boolean {
+  if (
+    process.env.NODE_ENV === "production" ||
+    process.env.SHOPIFY_NO_CHARGE_TESTING !== "true" ||
+    !domain
+  )
+    return false;
+  const allowed = (process.env.SHOPIFY_TEST_STORE_DOMAINS || "")
+    .split(",")
+    .map((shop) => shop.trim().toLowerCase())
+    .filter(Boolean);
+  return allowed.includes(validShopDomain(domain));
+}
+
+export function validateSubscriptionPrices(
+  subscription: PartnerSubscription,
+  planKey: string,
+  recurringHandle: string,
+  domain?: string,
+) {
+  const plan = getPlan(planKey);
+  const testShop = noChargeTestShop(domain);
+  const items = subscription.items.filter((item) => item.price.active);
+  const recurring = items.find((item) => item.handle === recurringHandle);
+  if (
+    !recurring ||
+    recurring.price.__typename !== "FlatRatePrice" ||
+    recurring.price.currency !== "USD" ||
+    decimalCents(recurring.price.amount) !== (testShop ? 0 : plan.monthlyCents)
+  ) {
+    throw new BillingConfigurationError(
+      "The Shopify recurring price differs from the configured USD plan.",
+    );
+  }
+  if (planKey === "trial") {
+    if (items.length !== 1)
+      throw new BillingConfigurationError(
+        "The free trial plan must not include extra billable items.",
+      );
+    return;
+  }
+  const meter = items.find((item) => item.handle === "image_generated");
+  if (
+    items.length !== 2 ||
+    !meter ||
+    meter.price.__typename !== "TieredPrice" ||
+    meter.price.currency !== "USD" ||
+    meter.price.tiersMode !== "GRADUATED" ||
+    meter.price.tiers.length !== 2
+  ) {
+    throw new BillingConfigurationError(
+      "The Shopify plan must contain exactly the configured graduated image meter.",
+    );
+  }
+  const [included, overage] = [...meter.price.tiers].sort(
+    (a, b) => (a.upTo ?? Infinity) - (b.upTo ?? Infinity),
+  );
+  if (
+    included.upTo !== plan.includedImages ||
+    decimalCents(included.amount) !== 0 ||
+    decimalCents(included.amountPerUnit) !== 0 ||
+    overage.upTo !== null ||
+    decimalCents(overage.amount) !== 0 ||
+    decimalCents(overage.amountPerUnit) !==
+      (testShop ? 0 : plan.extraImageCents)
+  ) {
+    throw new BillingConfigurationError(
+      "The Shopify included image allowance or overage price differs from this app's budget configuration.",
+    );
+  }
+}
+
+export function subscriptionPatch(
+  subscription: PartnerSubscription | null,
+  current: SubscriptionSnapshot,
+  handles: Record<string, string>,
+  now = new Date(),
+  domain?: string,
+): SubscriptionPatch {
+  if (!subscription)
+    return {
+      planKey: current.planKey,
+      subscriptionStatus: "cancelled",
+      subscriptionSyncedAt: now,
+      widgetEnabled: false,
+    };
+  const matches = Object.entries(handles).filter(([, handle]) =>
+    subscription.items.some(
+      (item) => item.handle === handle && item.price.active,
+    ),
+  );
+  if (matches.length !== 1 || !Object.hasOwn(PLANS, matches[0][0])) {
+    throw new BillingConfigurationError(
+      "The Shopify subscription plan does not match a configured app plan.",
+    );
+  }
+  let planKey = matches[0][0];
+  validateSubscriptionPrices(subscription, planKey, matches[0][1], domain);
+  let start: Date, end: Date;
+  if (!subscription.currentBillingCycle) {
+    end = new Date(subscription.trialEndsAt || "invalid");
+    if (!Number.isFinite(end.getTime()) || end <= now) {
+      throw new BillingUnavailableError(
+        "Shopify has not confirmed an active billing cycle or trial.",
+      );
+    }
+    planKey = "trial";
+    start =
+      current.planKey === "trial" && current.periodStart < end
+        ? current.periodStart
+        : current.createdAt;
+  } else {
+    if (subscription.billingPeriod !== "EVERY_30_DAYS") {
+      throw new BillingConfigurationError(
+        "Image usage requires a monthly Shopify pricing plan.",
+      );
+    }
+    start = new Date(subscription.currentBillingCycle.startTime);
+    end = new Date(subscription.currentBillingCycle.endTime);
+    if (
+      !Number.isFinite(start.getTime()) ||
+      !Number.isFinite(end.getTime()) ||
+      start >= end ||
+      start > now ||
+      end <= now
+    ) {
+      throw new BillingUnavailableError(
+        "Shopify has not confirmed the current billing cycle.",
+      );
+    }
+  }
+  if (
+    current.planKey !== "trial" &&
+    planKey !== current.planKey &&
+    current.hasUsage &&
+    start.getTime() === current.periodStart.getTime()
+  ) {
+    // Retain the previous rate/plan so repeated refreshes cannot clear this hold.
+    // An actual new cycle can adopt the new plan; same-cycle credits need audited reconciliation.
+    return {
+      planKey: current.planKey,
+      subscriptionStatus: "reconciliation_required",
+      subscriptionSyncedAt: now,
+      widgetEnabled: false,
+    };
+  }
+  return {
+    planKey,
+    subscriptionStatus: planKey === "trial" ? "trial" : "active",
+    subscriptionSyncedAt: now,
+    periodStart: start,
+    periodEnd: end,
+    ...(planKey !== current.planKey
+      ? { imageLimit: getPlan(planKey).includedImages }
+      : {}),
+  };
+}
+
+// This limiter protects one process. Multiple production replicas need a shared limiter.
+let partnerRequestTail: Promise<void> = Promise.resolve();
+let partnerNextRequestAt = 0;
+async function partnerSlot() {
+  const slot = partnerRequestTail.then(async () => {
+    const delay = Math.max(0, partnerNextRequestAt - Date.now());
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    partnerNextRequestAt = Date.now() + 275;
+  });
+  partnerRequestTail = slot.catch(() => undefined);
+  await slot;
+}
+
+export async function fetchActiveSubscription(
+  shopGid: string,
+  fetcher: typeof fetch = fetch,
+) {
+  if (!/^gid:\/\/shopify\/Shop\/\d+$/.test(shopGid)) {
+    throw new BillingConfigurationError(
+      "The authenticated Shopify shop ID is missing.",
+    );
+  }
+  const orgId = environment("SHOPIFY_PARTNER_ORG_ID"),
+    token = environment("SHOPIFY_PARTNER_ACCESS_TOKEN");
+  const appId = environment("SHOPIFY_PARTNER_APP_ID");
+  if (!/^\d+$/.test(orgId) || !/^gid:\/\/shopify\/App\/\d+$/.test(appId)) {
+    throw new BillingConfigurationError(
+      "Invalid Shopify Partner organization or app ID.",
+    );
+  }
+  await partnerSlot();
+  let response: Response;
+  try {
+    response = await fetcher(
+      `https://partners.shopify.com/${orgId}/api/2026-07/graphql.json`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Shopify-Access-Token": token,
+        },
+        body: JSON.stringify({
+          query: ACTIVE_SUBSCRIPTION_QUERY,
+          variables: { appId, shopId: shopGid },
+        }),
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+  } catch {
+    throw new BillingUnavailableError(
+      "Shopify billing is temporarily unavailable. Please retry.",
+    );
+  }
+  if (!response.ok)
+    throw new BillingUnavailableError(
+      `Shopify billing request failed (${response.status}). Please retry.`,
+    );
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new BillingUnavailableError(
+      "Shopify returned an invalid subscription response.",
+    );
+  }
+  return decodeActiveSubscription(data);
+}
+
+type OperatorRecheckContext = { actor: string; reason: string };
+type SubscriptionRefresh = {
+  shop: Shop;
+  auditId: string | null;
+  heldBillingEvents: number;
+};
+const PLAN_CHANGE_HOLD_PREFIX = "PLAN_CHANGE_REVIEW_REQUIRED:";
+
+function reviewOutcome(
+  shop: Pick<Shop, "status" | "subscriptionStatus">,
+  heldBillingEvents = 0,
+) {
+  const historicalNotice = heldBillingEvents
+    ? ` ${heldBillingEvents} earlier image billing event(s) remain blocked for external review.`
+    : "";
+  if (shop.subscriptionStatus === "reconciliation_required") {
+    return {
+      outcome: "held" as const,
+      message:
+        "The plan changed during a cycle with existing image usage. Generation remains paused until the next verified cycle or a documented usage reconciliation procedure is available." +
+        historicalNotice,
+    };
+  }
+  if (["active", "trial"].includes(shop.subscriptionStatus)) {
+    return {
+      outcome: "verified" as const,
+      message:
+        shop.status === "active"
+          ? "Shopify subscription verified. Existing widget settings are unchanged." +
+            historicalNotice
+          : "Shopify subscription verified. The store remains paused." +
+            historicalNotice,
+    };
+  }
+  return {
+    outcome: "inactive" as const,
+    message:
+      "Shopify has no active subscription. Image generation remains paused." +
+      historicalNotice,
+  };
+}
+
+async function refreshSubscription(
+  shopId: string,
+  domain: string,
+  review?: OperatorRecheckContext,
+  fetcher: typeof fetch = fetch,
+): Promise<SubscriptionRefresh> {
+  const normalized = validShopDomain(domain);
+  const { default: db } = await import("../db.server");
+  const shop = await db.shop.findFirst({
+    where: { id: shopId, domain: normalized },
+  });
+  if (!shop) throw new BillingConfigurationError("Shop account not found.");
+  if (shop.status === "uninstalled")
+    throw new BillingConfigurationError(
+      "The app must be installed before checking billing.",
+    );
+  if (!shop.shopifyShopId)
+    throw new BillingConfigurationError(
+      "Verify your Shopify shop ID before checking billing.",
+    );
+  try {
+    const subscription = await fetchActiveSubscription(
+      shop.shopifyShopId,
+      fetcher,
+    );
+    return await db.$transaction(async (tx) => {
+      const current = await tx.shop.findUniqueOrThrow({
+        where: { id: shop.id },
+      });
+      if (current.status === "uninstalled")
+        throw new BillingConfigurationError("The app is no longer installed.");
+      const period = await tx.usagePeriod.findUnique({
+        where: {
+          shopId_start: { shopId: current.id, start: current.periodStart },
+        },
+      });
+      const data = subscriptionPatch(
+        subscription,
+        {
+          ...current,
+          hasUsage: Boolean(
+            period && (period.succeeded > 0 || period.reserved > 0),
+          ),
+        },
+        configuredPlanHandles(),
+        new Date(),
+        normalized,
+      );
+      let newlyHeldPending = 0,
+        newlyHeldInFlight = 0;
+      if (data.subscriptionStatus === "reconciliation_required" && period) {
+        const where = {
+          shopId: current.id,
+          usageEvent: { periodId: period.id },
+        };
+        const pending = await tx.billingOutbox.updateMany({
+          where: { ...where, status: "pending" },
+          data: {
+            status: "blocked",
+            lastError: `${PLAN_CHANGE_HOLD_PREFIX} Prior usage pricing is unverified after a same-cycle plan change. Preserve this event and review Shopify event/charge evidence before any retry or correction.`,
+          },
+        });
+        const sending = await tx.billingOutbox.updateMany({
+          where: { ...where, status: "sending" },
+          data: {
+            status: "blocked",
+            lastError: `${PLAN_CHANGE_HOLD_PREFIX} An in-flight request may already have reached Shopify before the plan change. Receipt and price allocation require external review; do not retry or correct automatically.`,
+          },
+        });
+        newlyHeldPending = pending.count;
+        newlyHeldInFlight = sending.count;
+      }
+      // Keep a local operator pause. Billing changes never unpause an account.
+      const updated = await tx.shop.update({ where: { id: current.id }, data });
+      const holdTransition =
+        data.subscriptionStatus === "reconciliation_required" &&
+        current.subscriptionStatus !== "reconciliation_required";
+      const heldBillingEvents = review
+        ? await tx.billingOutbox.count({
+            where: {
+              shopId: current.id,
+              status: "blocked",
+              lastError: { startsWith: PLAN_CHANGE_HOLD_PREFIX },
+            },
+          })
+        : 0;
+      const audit =
+        review || holdTransition || newlyHeldPending || newlyHeldInFlight
+          ? await tx.auditLog.create({
+              data: {
+                shopId: current.id,
+                actor: review?.actor || "shopify-subscription-sync",
+                action: review
+                  ? "billing.operator_recheck"
+                  : "billing.plan_change_hold",
+                details: JSON.stringify({
+                  reason:
+                    review?.reason ||
+                    "Verified Shopify plan changed within a cycle with existing image usage.",
+                  outcome: reviewOutcome(updated).outcome,
+                  newlyHeldPending,
+                  newlyHeldInFlight,
+                  heldBillingEvents,
+                  before: {
+                    planKey: current.planKey,
+                    subscriptionStatus: current.subscriptionStatus,
+                    periodStart: current.periodStart,
+                    periodEnd: current.periodEnd,
+                  },
+                  after: {
+                    planKey: updated.planKey,
+                    subscriptionStatus: updated.subscriptionStatus,
+                    periodStart: updated.periodStart,
+                    periodEnd: updated.periodEnd,
+                    subscriptionSyncedAt: updated.subscriptionSyncedAt,
+                  },
+                  retainedUsagePeriod: period
+                    ? {
+                        id: period.id,
+                        start: period.start,
+                        end: period.end,
+                        generated: period.succeeded,
+                        reserved: period.reserved,
+                        estimatedCents: period.estimatedCents,
+                      }
+                    : null,
+                  financialAdjustment: "none",
+                }),
+              },
+            })
+          : null;
+      return { shop: updated, auditId: audit?.id ?? null, heldBillingEvents };
+    });
+  } catch (error) {
+    // Invalidate cached entitlement rather than permitting the old allowance after failed verification.
+    await db.shop.updateMany({
+      where: { id: shop.id, status: { not: "uninstalled" } },
+      data: { subscriptionStatus: "unknown", subscriptionSyncedAt: null },
+    });
+    throw error;
+  }
+}
+
+export async function syncSubscription(
+  shopId: string,
+  domain: string,
+): Promise<Shop> {
+  return (await refreshSubscription(shopId, domain)).shop;
+}
+
+export type OperatorBillingRecheckResult = {
+  outcome: "verified" | "held" | "inactive";
+  shop: Shop;
+  auditId: string;
+  heldBillingEvents: number;
+  message: string;
+};
+
+/** Caller must authenticate the operator and require a same-origin POST. */
+export async function recheckSubscriptionForOperator(
+  shopId: string,
+  actor: string,
+  reason: string,
+  options: { fetcher?: typeof fetch } = {},
+): Promise<OperatorBillingRecheckResult> {
+  if (process.env.DEMO_MODE === "true") {
+    throw new BillingConfigurationError(
+      "Shopify billing re-checks require a connected app with demo mode disabled.",
+    );
+  }
+  if (
+    typeof actor !== "string" ||
+    !actor.trim() ||
+    actor.trim().length > 150 ||
+    typeof reason !== "string" ||
+    reason.trim().length < 3 ||
+    reason.trim().length > 1000
+  ) {
+    throw new BillingConfigurationError(
+      "An operator identity and review reason (3–1000 characters) are required.",
+    );
+  }
+  const { default: db } = await import("../db.server");
+  const shop = await db.shop.findUnique({ where: { id: shopId } });
+  if (!shop) throw new BillingConfigurationError("Shop account not found.");
+  const review = { actor: actor.trim(), reason: reason.trim() };
+  try {
+    const refreshed = await refreshSubscription(
+      shop.id,
+      shop.domain,
+      review,
+      options.fetcher,
+    );
+    if (!refreshed.auditId) {
+      throw new BillingUnavailableError(
+        "The billing re-check could not be audited.",
+      );
+    }
+    return {
+      ...reviewOutcome(refreshed.shop, refreshed.heldBillingEvents),
+      shop: refreshed.shop,
+      auditId: refreshed.auditId,
+      heldBillingEvents: refreshed.heldBillingEvents,
+    };
+  } catch (error) {
+    // A successful review is atomic with its audit. A failed review never resumes
+    // generation; the normal refresh path has invalidated cached entitlement.
+    await db.auditLog.create({
+      data: {
+        shopId: shop.id,
+        actor: review.actor,
+        action: "billing.operator_recheck_failed",
+        details: JSON.stringify({
+          reason: review.reason,
+          error:
+            error instanceof BillingConfigurationError ||
+            error instanceof BillingUnavailableError
+              ? error.message
+              : "The billing verification or audit write failed.",
+          financialAdjustment: "none",
+        }),
+      },
+    });
+    throw error;
+  }
+}
+
+export async function setDemoPlan(
+  shopId: string,
+  planKey: string,
+): Promise<Shop> {
+  if (
+    process.env.DEMO_MODE !== "true" ||
+    process.env.NODE_ENV === "production"
+  ) {
+    throw new BillingConfigurationError(
+      "Demo plan switching is available only in local demo mode.",
+    );
+  }
+  if (!Object.hasOwn(PLANS, planKey))
+    throw new BillingConfigurationError("Unknown plan.");
+  const { default: db } = await import("../db.server");
+  const shop = await db.shop.findUnique({ where: { id: shopId } });
+  if (!shop || !isDemoShop(shop.domain)) {
+    throw new BillingConfigurationError(
+      "Demo plan switching is restricted to the demo fixture stores.",
+    );
+  }
+  const plan = getPlan(planKey),
+    now = new Date();
+  return db.shop.update({
+    where: { id: shopId },
+    data: {
+      planKey,
+      subscriptionStatus: planKey === "trial" ? "trial" : "active",
+      subscriptionSyncedAt: now,
+      imageLimit: plan.includedImages,
+    },
+  });
+}

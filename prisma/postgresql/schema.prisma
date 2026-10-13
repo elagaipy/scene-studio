@@ -1,0 +1,197 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// Note that some adapters may set a maximum length for the String type by default, please ensure your strings are long
+// enough when changing adapters.
+// See https://www.prisma.io/docs/orm/reference/prisma-schema-reference#string for more information
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Shop {
+  id                   String          @id @default(uuid())
+  domain               String          @unique
+  name                 String
+  shopifyShopId        String?
+  status               String          @default("active")
+  planKey              String          @default("trial")
+  subscriptionId       String?
+  subscriptionStatus   String          @default("unknown")
+  subscriptionSyncedAt DateTime?
+  periodStart          DateTime
+  periodEnd            DateTime
+  imageLimit           Int             @default(10)
+  budgetCents          Int             @default(0)
+  overageEnabled       Boolean         @default(false)
+  widgetEnabled        Boolean         @default(false)
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+  periods              UsagePeriod[]
+  jobs                 GenerationJob[]
+  usageEvents          UsageEvent[]
+  billingOutbox        BillingOutbox[]
+  tickets              Ticket[]
+  auditLogs            AuditLog[]
+}
+
+model UsagePeriod {
+  id             String          @id @default(uuid())
+  shopId         String
+  start          DateTime
+  end            DateTime
+  succeeded      Int             @default(0)
+  reserved       Int             @default(0)
+  estimatedCents Int             @default(0)
+  shop           Shop            @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  jobs           GenerationJob[]
+  usageEvents    UsageEvent[]
+
+  @@unique([shopId, start])
+  @@index([shopId, end])
+}
+
+model GenerationJob {
+  id               String      @id @default(uuid())
+  shopId           String
+  idempotencyKey   String
+  periodId         String
+  status           String      @default("queued")
+  prompt           String
+  style            String
+  inputJson        String
+  sourceKey        String?
+  outputKey        String?
+  previewTokenHash String?
+  expiresAt        DateTime?
+  failure          String?
+  reservedCents    Int         @default(0)
+  claimedAt        DateTime?
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+  shop             Shop        @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  period           UsagePeriod @relation(fields: [periodId], references: [id], onDelete: Cascade)
+  usageEvent       UsageEvent?
+
+  @@unique([shopId, idempotencyKey])
+  @@index([status, createdAt])
+  @@index([shopId, createdAt])
+  @@index([expiresAt])
+}
+
+model UsageEvent {
+  id             String         @id @default(uuid())
+  jobId          String         @unique
+  shopId         String
+  periodId       String
+  images         Int            @default(1)
+  estimatedCents Int            @default(0)
+  createdAt      DateTime       @default(now())
+  job            GenerationJob  @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  shop           Shop           @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  period         UsagePeriod    @relation(fields: [periodId], references: [id], onDelete: Cascade)
+  outbox         BillingOutbox?
+
+  @@index([shopId, createdAt])
+}
+
+// Accepted means Shopify received the event, never a claim that it was billed.
+model BillingOutbox {
+  id             String     @id @default(uuid())
+  usageEventId   String     @unique
+  shopId         String
+  status         String     @default("pending")
+  eventHandle    String     @default("image_generated")
+  value          Int        @default(1)
+  idempotencyKey String     @unique
+  attempts       Int        @default(0)
+  nextAttemptAt  DateTime   @default(now())
+  lockedAt       DateTime?
+  leaseToken     String?
+  lastError      String?
+  acceptedAt     DateTime?
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+  usageEvent     UsageEvent @relation(fields: [usageEventId], references: [id], onDelete: Cascade)
+  shop           Shop       @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt])
+}
+
+model Ticket {
+  id        String          @id @default(uuid())
+  shopId    String
+  subject   String
+  status    String          @default("open")
+  priority  String          @default("normal")
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+  shop      Shop            @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  messages  TicketMessage[]
+
+  @@index([shopId, updatedAt])
+  @@index([status, updatedAt])
+}
+
+model TicketMessage {
+  id        String   @id @default(uuid())
+  ticketId  String
+  author    String
+  body      String
+  createdAt DateTime @default(now())
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId, createdAt])
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  shopId    String?
+  actor     String
+  action    String
+  details   String
+  createdAt DateTime @default(now())
+  shop      Shop?    @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  @@index([shopId, createdAt])
+}
+
+model WebhookReceipt {
+  id        String   @id
+  topic     String
+  shop      String
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model RateLimitBucket {
+  key         String   @id
+  windowStart DateTime
+  count       Int      @default(0)
+}
+
+model Session {
+  id                  String    @id
+  shop                String
+  state               String
+  isOnline            Boolean   @default(false)
+  scope               String?
+  expires             DateTime?
+  accessToken         String
+  userId              BigInt?
+  firstName           String?
+  lastName            String?
+  email               String?
+  accountOwner        Boolean   @default(false)
+  locale              String?
+  collaborator        Boolean?  @default(false)
+  emailVerified       Boolean?  @default(false)
+  refreshToken        String?
+  refreshTokenExpires DateTime?
+}
+

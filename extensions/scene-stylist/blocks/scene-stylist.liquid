@@ -1,0 +1,18 @@
+<section class="scene-stylist" data-scene-stylist data-proxy="{{ block.settings.proxy_path | escape }}" data-heading="{{ block.settings.heading | escape }}" {{ block.shopify_attributes }}>
+  <h2>{{ block.settings.heading | escape }}</h2>
+  <p>{{ 'scene_stylist.description' | t | escape }}</p>
+  <noscript>{{ 'scene_stylist.noscript' | t | escape }}</noscript>
+</section>
+
+{% schema %}
+{
+  "name": "Scene styling workspace",
+  "target": "section",
+  "javascript": "scene-stylist.js",
+  "stylesheet": "scene-stylist.css",
+  "settings": [
+    {"type":"text","id":"heading","label":"Heading","default":"Set your scene"},
+    {"type":"text","id":"proxy_path","label":"App proxy path","default":"/apps/scene-studio","info":"Use the path configured for this app under Shopify app proxy settings."}
+  ]
+}
+{% endschema %}
