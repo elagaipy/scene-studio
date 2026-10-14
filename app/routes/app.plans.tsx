@@ -1,13 +1,19 @@
-import { data, Form, useActionData, useLoaderData } from "react-router";
+import {
+  data,
+  Form,
+  useActionData,
+  useLoaderData,
+  useRevalidator,
+} from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { requireMerchant } from "../services/access.server";
 import { assertSameOrigin } from "../services/security.server";
 import { getMerchantDashboard } from "../services/core.server";
+import { setDemoPlan } from "../services/billing.server";
 import {
-  pricingUrl,
-  setDemoPlan,
-  syncSubscription,
-} from "../services/billing.server";
+  loadPlansBilling,
+  planStatusPresentation,
+} from "../services/plans-page.server";
 import { PLAN_LIST } from "../domain/plans";
 import {
   count,
@@ -22,22 +28,17 @@ import {
 export const links = dashboardLinks;
 export async function loader({ request }: LoaderFunctionArgs) {
   const { shop, demo } = await requireMerchant(request);
-  let billingUrl: string | null = null;
-  let billingMessage: string | undefined;
-  if (!demo) {
-    try {
-      await syncSubscription(shop.id, shop.domain);
-      billingUrl = pricingUrl(shop.domain);
-    } catch {
-      billingMessage =
-        "Plan selection is temporarily unavailable. Please contact support for help.";
-    }
-  }
+  const billing = await loadPlansBilling(shop, demo);
+  const dashboard = await getMerchantDashboard(shop.id);
   return {
-    ...(await getMerchantDashboard(shop.id)),
+    ...dashboard,
     demo,
-    billingUrl,
-    billingMessage,
+    ...billing,
+    planStatus: planStatusPresentation(
+      billing.subscriptionState,
+      dashboard.plan,
+      Boolean(billing.billingUrl) || demo,
+    ),
   };
 }
 export async function action({ request }: ActionFunctionArgs) {
@@ -75,33 +76,80 @@ export default function Plans() {
     demo,
     billingUrl,
     billingMessage,
+    planStatus,
   } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
+  const revalidator = useRevalidator();
   return (
     <s-page heading="Plans" inlineSize="large">
       <DemoBanner demo={demo} />
-      <Notice
-        error={result?.error || billingMessage}
-        success={result?.success}
-      />
-      <s-section heading="Your current plan">
+      <Notice error={result?.error} success={result?.success} />
+      {billingMessage ? (
+        <s-banner
+          heading={
+            billingUrl
+              ? "Subscription check needs attention"
+              : "Plan setup is incomplete"
+          }
+          tone="warning"
+        >
+          <s-stack direction="block" gap="base">
+            <s-paragraph>{billingMessage}</s-paragraph>
+            <s-stack direction="inline" gap="base">
+              <s-button
+                onClick={() => {
+                  void revalidator.revalidate();
+                }}
+                disabled={revalidator.state !== "idle"}
+              >
+                {revalidator.state === "idle"
+                  ? "Retry subscription check"
+                  : "Checking subscription…"}
+              </s-button>
+              <s-link href="/app/support">Contact support</s-link>
+            </s-stack>
+          </s-stack>
+        </s-banner>
+      ) : null}
+      <s-section heading="Your subscription">
         <s-stack direction="block" gap="base">
           <s-stack direction="inline" gap="base">
-            <s-heading>{current.name}</s-heading>
-            <s-badge tone="success">Current plan</s-badge>
+            <s-heading>{planStatus.heading}</s-heading>
+            <s-badge tone={planStatus.currentPlanKey ? "success" : "warning"}>
+              {planStatus.badge}
+            </s-badge>
           </s-stack>
-          <s-paragraph>
-            {count(current.includedImages)} included images · Billing period{" "}
-            {date(period.start)} – {date(period.end)}
-          </s-paragraph>
+          {planStatus.currentPlanKey ? (
+            <s-paragraph>
+              {count(current.includedImages)} included images · Billing period{" "}
+              {date(period.start)} – {date(period.end)}
+            </s-paragraph>
+          ) : (
+            <s-paragraph>{planStatus.detail}</s-paragraph>
+          )}
           <s-paragraph color="subdued">
             Every successful image counts once. Unused images do not carry over.
             Merchant tests and shopper generations share the same allowance.
           </s-paragraph>
           {!demo && billingUrl ? (
             <s-button variant="primary" href={billingUrl} target="_top">
-              Manage plan in Shopify
+              {planStatus.currentPlanKey
+                ? "Manage plan in Shopify"
+                : "Review plans in Shopify"}
             </s-button>
+          ) : null}
+          {!demo && !billingMessage && !planStatus.currentPlanKey ? (
+            <s-stack direction="inline" gap="base">
+              <s-button
+                onClick={() => {
+                  void revalidator.revalidate();
+                }}
+                disabled={revalidator.state !== "idle"}
+              >
+                Retry subscription check
+              </s-button>
+              <s-link href="/app/support">Contact support</s-link>
+            </s-stack>
           ) : null}
         </s-stack>
       </s-section>
@@ -122,7 +170,7 @@ export default function Plans() {
               >
                 <s-stack direction="block" gap="base">
                   <s-heading>{plan.name}</s-heading>
-                  {current.key === plan.key ? (
+                  {planStatus.currentPlanKey === plan.key ? (
                     <s-badge tone="success">Current</s-badge>
                   ) : (
                     <s-badge>Draft price</s-badge>
@@ -156,7 +204,7 @@ export default function Plans() {
                   {demo ? (
                     <Form method="post">
                       <input type="hidden" name="planKey" value={plan.key} />
-                      {current.key === plan.key ? (
+                      {planStatus.currentPlanKey === plan.key ? (
                         <s-button disabled>Current plan</s-button>
                       ) : (
                         <SubmitButton variant="secondary">
@@ -168,14 +216,16 @@ export default function Plans() {
                     <s-button
                       href={billingUrl}
                       target="_top"
-                      {...(current.key === plan.key ? { disabled: true } : {})}
+                      {...(planStatus.currentPlanKey === plan.key
+                        ? { disabled: true }
+                        : {})}
                     >
-                      {current.key === plan.key
+                      {planStatus.currentPlanKey === plan.key
                         ? "Current plan"
                         : "Review in Shopify"}
                     </s-button>
                   ) : (
-                    <s-button disabled>Unavailable</s-button>
+                    <s-button disabled>Setup pending</s-button>
                   )}
                 </s-stack>
               </s-box>
