@@ -145,13 +145,22 @@ export default function Settings() {
             have permission to upload it and allow image processing by OpenAI.
           </s-paragraph>
           <s-paragraph>
-            Uploaded photos and generated scene files expire after 15 minutes.
-            Usage totals remain available without the photo. AI previews may
-            differ from real product proportions or colors; shoppers should
-            check product details before purchasing.
+            Preview access expires 15 minutes after the request. Uploaded photos
+            are removed after processing, and background cleanup removes expired
+            files and prompts. Service outages can delay physical deletion.
+            OpenAI has separate retention rules. Usage totals remain available
+            without the photo. AI previews may differ from real product
+            proportions or colors; shoppers should check product details before
+            purchasing.
           </s-paragraph>
           <s-link href="/app/support">
             Ask about privacy and data handling
+          </s-link>
+          <s-link href="/privacy" target="_blank">
+            Read the privacy notice
+          </s-link>
+          <s-link href="/terms" target="_blank">
+            Read the terms of use
           </s-link>
         </s-stack>
       </s-section>

@@ -12,22 +12,51 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
+  migrate:
+    build: .
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DEMO_MODE: "false"
+      DATABASE_HOST: database
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      PRIVATE_STORAGE_PATH: /data/private
+    depends_on:
+      database:
+        condition: service_healthy
+    volumes:
+      - previews:/data/private
+    command: ["migrate"]
+    healthcheck:
+      disable: true
+    init: true
+    restart: "no"
   web:
     build: .
     env_file: .env
     environment:
       NODE_ENV: production
       DEMO_MODE: "false"
-      DATABASE_URL: postgresql://scene_studio:${POSTGRES_PASSWORD}@database:5432/scene_studio
+      DATABASE_HOST: database
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       PRIVATE_STORAGE_PATH: /data/private
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:
-      database:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     volumes:
       - previews:/data/private
-    command: ["sh", "-c", "node scripts/check-production.mjs && npm run setup && npm run start"]
+    command: ["web"]
+    init: true
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "node", "scripts/check-health.mjs", "web"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
     restart: unless-stopped
   worker:
     build: .
@@ -35,14 +64,24 @@ services:
     environment:
       NODE_ENV: production
       DEMO_MODE: "false"
-      DATABASE_URL: postgresql://scene_studio:${POSTGRES_PASSWORD}@database:5432/scene_studio
+      DATABASE_HOST: database
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       PRIVATE_STORAGE_PATH: /data/private
+      WORKER_HEARTBEAT_PATH: /tmp/scene-studio-worker-heartbeat
     depends_on:
-      web:
-        condition: service_started
+      migrate:
+        condition: service_completed_successfully
     volumes:
       - previews:/data/private
-    command: ["sh", "-c", "node scripts/check-production.mjs && npm run worker"]
+    command: ["worker"]
+    init: true
+    stop_grace_period: 15m
+    healthcheck:
+      test: ["CMD", "node", "scripts/check-health.mjs", "worker"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
     restart: unless-stopped
 volumes:
   database:

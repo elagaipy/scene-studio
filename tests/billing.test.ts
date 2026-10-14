@@ -242,6 +242,81 @@ test("verified recurring handle and image tiers grant only the current monthly p
   assert.equal(result.periodEnd?.toISOString(), "2026-10-31T00:00:00.000Z");
 });
 
+test("scheduled paid and free changes preserve the current paid allowance until Shopify activates them", () => {
+  const current = {
+    ...snapshot,
+    planKey: "starter",
+    imageLimit: 100,
+    hasUsage: true,
+  };
+  for (const futureHandle of ["growth-monthly", "trial-monthly"]) {
+    const raw = activeResponse();
+    const scheduled = {
+      data: {
+        activeSubscription: {
+          ...raw.data.activeSubscription,
+          pendingUpdate: {
+            billingPeriod: "EVERY_30_DAYS",
+            items: [{ handle: futureHandle }],
+          },
+        },
+      },
+    };
+    const result = subscriptionPatch(
+      decodeActiveSubscription(scheduled),
+      current,
+      handles,
+      at,
+    );
+    assert.equal(result.planKey, "starter");
+    assert.equal(result.subscriptionStatus, "active");
+    assert.equal(result.periodStart?.getTime(), current.periodStart.getTime());
+    assert.equal(result.periodEnd?.getTime(), current.periodEnd.getTime());
+    assert.equal(
+      result.imageLimit,
+      undefined,
+      "do not reset the merchant's limit",
+    );
+    assert.equal(
+      result.widgetEnabled,
+      undefined,
+      "do not pause an unchanged contract",
+    );
+  }
+});
+
+test("scheduled cancellation retains access only inside the verified current cycle", () => {
+  const raw = activeResponse();
+  raw.data.activeSubscription.cancelAtEndOfCycle = true;
+  const current = {
+    ...snapshot,
+    planKey: "starter",
+    imageLimit: 100,
+    hasUsage: true,
+  };
+  const subscription = decodeActiveSubscription(raw);
+  const result = subscriptionPatch(subscription, current, handles, at);
+  assert.equal(result.planKey, "starter");
+  assert.equal(result.subscriptionStatus, "active");
+  assert.equal(result.periodEnd?.getTime(), current.periodEnd.getTime());
+  assert.equal(result.widgetEnabled, undefined);
+  assert.throws(
+    () => subscriptionPatch(subscription, current, handles, current.periodEnd),
+    BillingUnavailableError,
+    "an expired snapshot cannot extend the paid period",
+  );
+  const cancelled = subscriptionPatch(
+    decodeActiveSubscription({ data: { activeSubscription: null } }),
+    current,
+    handles,
+    current.periodEnd,
+  );
+  assert.equal(cancelled.subscriptionStatus, "cancelled");
+  assert.equal(cancelled.widgetEnabled, false);
+  assert.equal(cancelled.periodStart, undefined);
+  assert.equal(cancelled.periodEnd, undefined);
+});
+
 test("GraphQL partial errors, malformed data and unknown plans never activate a trial", () => {
   assert.throws(
     () =>

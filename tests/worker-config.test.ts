@@ -13,6 +13,7 @@ const production = {
   OPERATOR_SESSION_SECRET: "fixture-session-secret-at-least-thirty-two-characters",
   STOREFRONT_SESSION_SECRET: "fixture-storefront-secret-at-least-thirty-two-characters",
   PRIVATE_STORAGE_PATH: "./storage/private", SHOPIFY_NO_CHARGE_TESTING: "false",
+  PUBLIC_PUBLISHER_NAME: "Fixture publisher", PUBLIC_SUPPORT_EMAIL: "support@scene-studio-fixture.dev",
 };
 test("local preview selects an isolated fixture database and private storage", async () => {
   const { demoEnvironment } = await import("../scripts/demo-env");

@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { touchHeartbeat, clearHeartbeat } from "./worker-health.mjs";
 if (existsSync(".env")) process.loadEnvFile(".env");
 // Check the background process before opening its database or accepting work.
 // The local demo continues to use its separate SQLite preview database.
@@ -8,12 +9,17 @@ if (process.env.NODE_ENV === "production") {
 const { workerTick, cleanupExpired } =
   await import("../app/services/worker.server");
 const { isDemo, requiredEnv } = await import("../app/services/config.server");
+const { default: prisma } = await import("../app/db.server");
 if (!isDemo) {
   requiredEnv("OPENAI_API_KEY");
   requiredEnv("OPENAI_IMAGE_MODEL");
 }
 let stopping = false,
   lastCleanup = 0;
+const heartbeatPath = process.env.WORKER_HEARTBEAT_PATH;
+await clearHeartbeat(heartbeatPath);
+await prisma.generationJob.findFirst({ select: { id: true } });
+await touchHeartbeat(heartbeatPath);
 process.on("SIGINT", () => {
   stopping = true;
 });
@@ -32,6 +38,7 @@ while (!stopping) {
       lastCleanup = Date.now();
     }
     await workerTick();
+    await touchHeartbeat(heartbeatPath);
   } catch (error) {
     console.error(
       "Worker task failed:",
@@ -40,3 +47,5 @@ while (!stopping) {
   }
   await new Promise((resolve) => setTimeout(resolve, 1000));
 }
+await clearHeartbeat(heartbeatPath);
+await prisma.$disconnect();

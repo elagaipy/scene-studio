@@ -11,3 +11,10 @@ storage
 prisma/*.sqlite*
 screenshots
 tests
+work
+logs
+*.log
+coverage
+*.tsbuildinfo
+*.sqlite*
+.eslintcache
