@@ -5,7 +5,7 @@ Object.assign(process.env, containerEnvironment(process.env));
 const mode = process.argv[2] || "web";
 const commands = {
   migrate: ["scripts/setup.mjs"],
-  web: ["node_modules/@react-router/serve/bin.js", "./build/server/index.js"],
+  web: ["scripts/serve.mjs", "./build/server/index.js"],
   worker: ["--import", "tsx", "scripts/worker.ts"],
 };
 if (!commands[mode])

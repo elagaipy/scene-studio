@@ -6,9 +6,7 @@ const env = { ...demoEnvironment(), HOST: "127.0.0.1", PORT: "3000" };
 const built = process.argv.includes("--built");
 const webArgs = built
   ? [
-      fileURLToPath(
-        new URL("../node_modules/@react-router/serve/bin.js", import.meta.url),
-      ),
+      fileURLToPath(new URL("./serve.mjs", import.meta.url)),
       "./build/server/index.js",
     ]
   : [

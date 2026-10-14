@@ -89,18 +89,20 @@ export async function ensureShop(domain: string, name?: string) {
     );
   }
   const now = new Date();
-  return db.shop.upsert({
-    where: { domain: normalized },
-    update: name ? { name: cleanText(name, "Store name", 1, 150) } : {},
-    create: {
-      domain: normalized,
-      name: name
-        ? cleanText(name, "Store name", 1, 150)
-        : normalized.replace(".myshopify.com", ""),
-      periodStart: now,
-      periodEnd: new Date(now.getTime() + 30 * 86_400_000),
-    },
-  });
+  return transaction((tx) =>
+    tx.shop.upsert({
+      where: { domain: normalized },
+      update: name ? { name: cleanText(name, "Store name", 1, 150) } : {},
+      create: {
+        domain: normalized,
+        name: name
+          ? cleanText(name, "Store name", 1, 150)
+          : normalized.replace(".myshopify.com", ""),
+        periodStart: now,
+        periodEnd: new Date(now.getTime() + 30 * 86_400_000),
+      },
+    }),
+  );
 }
 
 export async function getMerchantDashboard(shopId: string) {
@@ -371,29 +373,38 @@ export async function reserveGeneration(
 
 export async function claimGeneration(): Promise<GenerationJob | null> {
   return transaction(async (tx) => {
+    const eligibleShop = (at: Date): Prisma.ShopWhereInput => ({
+      status: "active",
+      ...(demo() ? { domain: { in: [...DEMO_SHOP_DOMAINS] } } : {}),
+      ...(!demo()
+        ? {
+            subscriptionStatus: { in: ["active", "trial"] },
+            subscriptionSyncedAt: {
+              gte: new Date(at.getTime() - 300_000),
+            },
+            shopifyShopId: { not: null },
+          }
+        : {}),
+    });
     const now = new Date();
     const job = await tx.generationJob.findFirst({
       where: {
         status: "queued",
         OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
         period: { end: { gt: now } },
-        shop: {
-          status: "active",
-          ...(demo() ? { domain: { in: [...DEMO_SHOP_DOMAINS] } } : {}),
-          ...(!demo()
-            ? {
-                subscriptionStatus: { in: ["active", "trial"] },
-                subscriptionSyncedAt: {
-                  gte: new Date(now.getTime() - 300_000),
-                },
-                shopifyShopId: { not: null },
-              }
-            : {}),
-        },
+        shop: eligibleShop(now),
       },
       orderBy: { createdAt: "asc" },
     });
     if (!job) return null;
+    // Serialize eligibility with billing and pause updates before claiming the
+    // job. A committed hold rejects the claim; a later hold waits for it.
+    const lockAt = new Date();
+    const shopLock = await tx.shop.updateMany({
+      where: { id: job.shopId, ...eligibleShop(lockAt) },
+      data: { updatedAt: lockAt },
+    });
+    if (shopLock.count !== 1) return null;
     const claimedAt = new Date();
     const changed = await tx.generationJob.updateMany({
       where: {
