@@ -542,7 +542,7 @@ test("mid-cycle paid changes with usage stay paused, a genuine new cycle adopts 
   );
   assert.equal(held.subscriptionStatus, "reconciliation_required");
   assert.equal(held.planKey, "starter");
-  assert.equal(held.widgetEnabled, false);
+  assert.equal(held.widgetEnabled, undefined);
   assert.equal(
     subscriptionPatch(decodeActiveSubscription(raw), paidSnapshot, handles, at)
       .subscriptionStatus,

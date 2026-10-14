@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 
 let temporary: string;
 let billing: typeof import("../app/services/billing.server");
+let core: typeof import("../app/services/core.server");
 let db: (typeof import("../app/db.server"))["default"];
 const day = 86_400_000;
 const start = new Date(Date.now() - 2 * day);
@@ -34,6 +35,7 @@ before(async () => {
   );
   assert.equal(result.status, 0, result.stdout + result.stderr);
   billing = await import("../app/services/billing.server");
+  core = await import("../app/services/core.server");
   db = (await import("../app/db.server")).default;
 });
 
@@ -225,6 +227,131 @@ test("a verified new cycle adopts the plan while retaining the entire previous l
   assert.equal(await db.auditLog.count({ where: { id: result.auditId } }), 1);
 });
 
+test("an enabled widget survives a billing hold while generation stays blocked until verified recovery", async () => {
+  const tenant = await shop();
+  await db.shop.update({
+    where: { id: tenant.id },
+    data: { subscriptionStatus: "active", widgetEnabled: true },
+  });
+  const held = await billing.recheckSubscriptionForOperator(
+    tenant.id,
+    "owner",
+    "Verify a same-cycle plan change without changing storefront preferences",
+    { fetcher: partnerReturning(subscription("growth")) },
+  );
+  assert.equal(held.outcome, "held");
+  assert.equal(held.shop.widgetEnabled, true);
+  const input = {
+    idempotencyKey: "recover-enabled-widget",
+    prompt: "Style a table with the selected plates.",
+    style: "minimal",
+    inputJson: "{}",
+  };
+  await assert.rejects(
+    core.reserveGeneration(tenant.id, input),
+    (error: unknown) =>
+      error instanceof core.AppError &&
+      error.code === "SUBSCRIPTION_UNVERIFIED",
+  );
+  assert.equal(
+    await core.claimGeneration(),
+    null,
+    "the queued image must not start",
+  );
+  const queued = await db.generationJob.findFirstOrThrow({
+    where: { shopId: tenant.id, status: "queued" },
+  });
+  await db.generationJob.update({
+    where: { id: queued.id },
+    data: { status: "running", claimedAt: new Date() },
+  });
+  const late = await core.completeGeneration(queued.id, "late-output.png");
+  assert.equal(
+    late.status,
+    "failed",
+    "an already-running output must not be delivered",
+  );
+  assert.equal(await db.usageEvent.count({ where: { shopId: tenant.id } }), 1);
+  assert.equal(
+    await db.billingOutbox.count({ where: { shopId: tenant.id } }),
+    1,
+  );
+
+  const nextStart = new Date(Date.now() - 60_000);
+  const recovered = await billing.recheckSubscriptionForOperator(
+    tenant.id,
+    "owner",
+    "Verify the authoritative next cycle before resuming generation",
+    {
+      fetcher: partnerReturning(
+        subscription("growth", {
+          startTime: nextStart.toISOString(),
+          endTime: new Date(nextStart.getTime() + 30 * day).toISOString(),
+        }),
+      ),
+    },
+  );
+  assert.equal(recovered.outcome, "verified");
+  assert.equal(recovered.shop.widgetEnabled, true);
+  const resumed = await core.reserveGeneration(tenant.id, input);
+  assert.equal((await core.claimGeneration())?.id, resumed.id);
+  assert.equal(
+    (await core.completeGeneration(resumed.id, "recovered-output.png")).status,
+    "succeeded",
+  );
+  assert.equal(await db.usageEvent.count({ where: { shopId: tenant.id } }), 2);
+});
+
+test("merchant disabling the widget and an operator pause during a hold survive verified recovery", async () => {
+  const tenant = await shop();
+  await db.shop.update({
+    where: { id: tenant.id },
+    data: { subscriptionStatus: "active", widgetEnabled: true },
+  });
+  const held = await billing.recheckSubscriptionForOperator(
+    tenant.id,
+    "owner",
+    "Verify the changed plan before local settings are changed",
+    { fetcher: partnerReturning(subscription("growth")) },
+  );
+  assert.equal(held.outcome, "held");
+  await core.updateControls(tenant.id, {
+    imageLimit: tenant.imageLimit,
+    budgetCents: tenant.budgetCents,
+    overageEnabled: tenant.overageEnabled,
+    widgetEnabled: false,
+  });
+  await core.setShopStatus(tenant.id, "paused", "owner");
+  const nextStart = new Date(Date.now() - 60_000);
+  const recovered = await billing.recheckSubscriptionForOperator(
+    tenant.id,
+    "owner",
+    "Verify a new cycle without overriding deliberate merchant or operator pauses",
+    {
+      fetcher: partnerReturning(
+        subscription("growth", {
+          startTime: nextStart.toISOString(),
+          endTime: new Date(nextStart.getTime() + 30 * day).toISOString(),
+        }),
+      ),
+    },
+  );
+  assert.equal(recovered.outcome, "verified");
+  assert.equal(recovered.shop.widgetEnabled, false);
+  assert.equal(recovered.shop.status, "paused");
+  await assert.rejects(
+    core.reserveGeneration(tenant.id, {
+      idempotencyKey: "must-not-unpause",
+      prompt: "Style a table with the selected plates.",
+      style: "minimal",
+      inputJson: "{}",
+    }),
+    (error: unknown) =>
+      error instanceof core.AppError && error.code === "SHOP_PAUSED",
+  );
+  assert.equal(await core.claimGeneration(), null);
+});
+
 test("a no-usage plan change verifies entitlement but does not unpause the local store", async () => {
   const tenant = await shop(false);
   await db.shop.update({
@@ -245,6 +372,10 @@ test("a no-usage plan change verifies entitlement but does not unpause the local
 test("Partner failure invalidates entitlement and records a failed review without changing image history", async () => {
   const tenant = await shop(),
     before = await ledger(tenant.id);
+  await db.shop.update({
+    where: { id: tenant.id },
+    data: { widgetEnabled: true },
+  });
   const fetcher = (async () =>
     new Response("Unavailable", { status: 503 })) as typeof fetch;
   await assert.rejects(
@@ -259,6 +390,19 @@ test("Partner failure invalidates entitlement and records a failed review withou
   const current = await db.shop.findUniqueOrThrow({ where: { id: tenant.id } });
   assert.equal(current.subscriptionStatus, "unknown");
   assert.equal(current.subscriptionSyncedAt, null);
+  assert.equal(current.widgetEnabled, true);
+  await assert.rejects(
+    core.reserveGeneration(tenant.id, {
+      idempotencyKey: "unverified-enabled-widget",
+      prompt: "Style a table with the selected plates.",
+      style: "minimal",
+      inputJson: "{}",
+    }),
+    (error: unknown) =>
+      error instanceof core.AppError &&
+      error.code === "SUBSCRIPTION_UNVERIFIED",
+  );
+  assert.equal(await core.claimGeneration(), null);
   assert.deepEqual(await ledger(tenant.id), before);
   assert.equal(
     await db.auditLog.count({

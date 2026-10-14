@@ -400,11 +400,12 @@ export function subscriptionPatch(
   ) {
     // Retain the previous rate/plan so repeated refreshes cannot clear this hold.
     // An actual new cycle can adopt the new plan; same-cycle credits need audited reconciliation.
+    // The billing status gates generation. Preserve the merchant's widget preference
+    // so verified recovery neither disables an enabled widget nor enables a paused one.
     return {
       planKey: current.planKey,
       subscriptionStatus: "reconciliation_required",
       subscriptionSyncedAt: now,
-      widgetEnabled: false,
     };
   }
   return {
