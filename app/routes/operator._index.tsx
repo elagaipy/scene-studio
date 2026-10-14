@@ -1,9 +1,16 @@
-import { Form, Link, useLoaderData } from "react-router";
+import { Form, Link, useLoaderData, useNavigation } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { requireOperator } from "../services/access.server";
 import { getOperatorDashboard } from "../services/core.server";
 import { getPlan } from "../domain/plans";
 import { count, dateTime, label, money } from "../components/dashboard-ui";
+import {
+  OperatorEmpty,
+  OperatorIcon,
+  OperatorMetric,
+} from "../components/operator-ui";
+
+export const meta = () => [{ title: "Overview · Scene Studio Admin" }];
 
 export async function loader({ request }: LoaderFunctionArgs) {
   await requireOperator(request);
@@ -13,54 +20,95 @@ export async function loader({ request }: LoaderFunctionArgs) {
 export default function OperatorOverview() {
   const { totals, shops, tickets, recentJobs, query } =
     useLoaderData<typeof loader>();
+  const navigation = useNavigation();
+  const searching =
+    navigation.state !== "idle" &&
+    navigation.formMethod?.toLowerCase() === "get";
   return (
     <>
-      <div className="op-page-head">
+      <div className="op-page-head op-overview-head">
         <div>
-          <p className="op-eyebrow">Store operations</p>
-          <h1>A clear view of every account</h1>
+          <p className="op-eyebrow">Your business at a glance</p>
+          <h1>Workspace overview</h1>
           <p className="op-subtitle">
-            Monitor generation, manage store access, and keep support
-            conversations moving.
+            Every merchant, image, and conversation. One place to stay in
+            control.
           </p>
         </div>
-        <a className="op-button op-button-quiet" href="#support-queue">
-          View support queue
+        <span className="op-scope-label">
+          <OperatorIcon name="clock" /> All time · All accounts
+        </span>
+      </div>
+      <div className="op-metrics" aria-label="Business totals">
+        <OperatorMetric
+          icon="stores"
+          title="Merchant accounts"
+          value={count(totals.shops)}
+          detail={`${count(totals.activeShops)} with active access`}
+          featured
+        />
+        <OperatorMetric
+          icon="images"
+          title="Images generated"
+          value={count(totals.generated)}
+          detail={`${count(totals.reserved)} reserved for generation`}
+        />
+        <OperatorMetric
+          icon="wallet"
+          title="Estimated extra usage"
+          value={money(totals.estimatedCents)}
+          detail="All periods · Excludes plan fees"
+        />
+        <OperatorMetric
+          icon="support"
+          title="Open support tickets"
+          value={count(totals.openTickets)}
+          detail="Open or waiting for a response"
+        />
+      </div>
+      <div className="op-quick-links" aria-label="Quick navigation">
+        <a href="#merchants">
+          <span>
+            <OperatorIcon name="stores" />
+            <strong>Manage merchants</strong>
+            <span>Accounts & subscriptions</span>
+          </span>
+          <OperatorIcon name="arrow" />
+        </a>
+        <a href="#support-queue">
+          <span>
+            <OperatorIcon name="support" />
+            <strong>Support inbox</strong>
+            <span>{count(totals.openTickets)} open or waiting</span>
+          </span>
+          <OperatorIcon name="arrow" />
         </a>
       </div>
-      <div className="op-metrics">
-        <div className="op-metric">
-          <p>Installed stores</p>
-          <strong>{count(totals.shops)}</strong>
-          <p>{count(totals.activeShops)} active · All accounts</p>
-        </div>
-        <div className="op-metric">
-          <p>Successful images</p>
-          <strong>{count(totals.generated)}</strong>
-          <p>{count(totals.reserved)} currently reserved · All time</p>
-        </div>
-        <div className="op-metric">
-          <p>Estimated extra usage</p>
-          <strong>{money(totals.estimatedCents)}</strong>
-          <p>All periods · Excludes plan fees</p>
-        </div>
-        <div className="op-metric">
-          <p>Open support tickets</p>
-          <strong>{count(totals.openTickets)}</strong>
-          <p>Open or waiting for a response</p>
-        </div>
-      </div>
-      <section className="op-card" aria-labelledby="stores-heading">
+      <section
+        className="op-card"
+        id="merchants"
+        aria-labelledby="stores-heading"
+      >
         <div className="op-card-head">
           <div>
-            <h2 id="stores-heading">Stores and subscribers</h2>
+            <h2 id="stores-heading">Merchants & subscriptions</h2>
             <p className="op-subtitle">
-              Latest 200 matching stores. Totals above include all accounts.
+              Search accounts, review their plans, and manage generation access.
             </p>
           </div>
+          <span className="op-section-count">
+            {count(shops.length)} {query ? "matching" : "latest"} accounts · Up
+            to 200
+          </span>
         </div>
-        <div className="op-card-body">
-          <Form method="get" className="op-toolbar" role="search">
+        <div className="op-card-body op-search-body">
+          <Form
+            method="get"
+            action="/operator#merchants"
+            className="op-toolbar"
+            role="search"
+            aria-label="Find a merchant"
+          >
             <label className="op-field" htmlFor="store-search">
               Find a store
               <input
@@ -72,11 +120,15 @@ export default function OperatorOverview() {
                 maxLength={150}
               />
             </label>
-            <button className="op-button" type="submit">
-              Search stores
+            <button className="op-button" type="submit" disabled={searching}>
+              <OperatorIcon name="search" />
+              {searching ? "Searching..." : "Search merchants"}
             </button>
             {query ? (
-              <Link className="op-button op-button-quiet" to="/operator">
+              <Link
+                className="op-button op-button-quiet"
+                to="/operator#merchants"
+              >
                 Clear
               </Link>
             ) : null}
@@ -87,8 +139,8 @@ export default function OperatorOverview() {
             <table className="op-table">
               <thead>
                 <tr>
-                  <th scope="col">Store</th>
-                  <th scope="col">Plan</th>
+                  <th scope="col">Merchant</th>
+                  <th scope="col">Subscription</th>
                   <th scope="col">Access</th>
                   <th scope="col" className="op-numeric">
                     This period
@@ -105,10 +157,17 @@ export default function OperatorOverview() {
                 {shops.map((shop) => (
                   <tr key={shop.id}>
                     <td>
-                      <Link to={`/operator/shops/${shop.id}`}>
-                        <strong>{shop.name}</strong>
-                      </Link>
-                      <span className="op-domain">{shop.domain}</span>
+                      <div className="op-store-cell">
+                        <span className="op-store-avatar" aria-hidden="true">
+                          {shop.name.slice(0, 1).toUpperCase()}
+                        </span>
+                        <span>
+                          <Link to={`/operator/shops/${shop.id}`}>
+                            <strong>{shop.name}</strong>
+                          </Link>
+                          <span className="op-domain">{shop.domain}</span>
+                        </span>
+                      </div>
                     </td>
                     <td>
                       {getPlan(shop.planKey).name}
@@ -135,16 +194,18 @@ export default function OperatorOverview() {
             </table>
           </div>
         ) : (
-          <div className="op-empty">
-            <strong>
-              {query
-                ? "No stores match this search"
-                : "No stores installed yet"}
-            </strong>
+          <OperatorEmpty
+            icon="stores"
+            title={
+              query
+                ? "No merchants match this search"
+                : "Your first merchant starts here"
+            }
+          >
             {query
               ? "Try a store name or a shorter domain."
-              : "Installed merchant accounts will appear here."}
-          </div>
+              : "Merchant accounts will appear here when they install Scene Studio."}
+          </OperatorEmpty>
         )}
       </section>
       <section
@@ -201,16 +262,19 @@ export default function OperatorOverview() {
             </table>
           </div>
         ) : (
-          <div className="op-empty">
-            <strong>No support conversations yet</strong>Merchant tickets will
-            appear here with their store and priority.
-          </div>
+          <OperatorEmpty icon="support" title="No support conversations yet">
+            Merchant questions will appear here, ready for your reply.
+          </OperatorEmpty>
         )}
       </section>
-      <section className="op-card" aria-labelledby="jobs-heading">
+      <section
+        className="op-card"
+        id="image-usage"
+        aria-labelledby="jobs-heading"
+      >
         <div className="op-card-head">
           <div>
-            <h2 id="jobs-heading">Recent generation activity</h2>
+            <h2 id="jobs-heading">Image usage & activity</h2>
             <p className="op-subtitle">Latest 30 requests across stores.</p>
           </div>
         </div>
@@ -250,10 +314,10 @@ export default function OperatorOverview() {
             </table>
           </div>
         ) : (
-          <div className="op-empty">
-            <strong>No generation activity yet</strong>Successful, failed, and
-            reserved requests will appear here.
-          </div>
+          <OperatorEmpty icon="images" title="Ready for the first image">
+            Generation requests and their status will appear here as merchants
+            use Scene Studio.
+          </OperatorEmpty>
         )}
       </section>
     </>

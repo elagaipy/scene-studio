@@ -8,6 +8,7 @@ import {
 import { createCookie, redirect } from "react-router";
 import prisma from "../db.server";
 import { isDemo, requiredEnv } from "./config.server";
+import { getOperatorMfaStatus } from "./operator-mfa.server";
 
 export const sha256 = (value: string) =>
   createHash("sha256").update(value).digest("hex");
@@ -59,12 +60,25 @@ export function verifyOperatorPassword(password: string) {
   if (!salt || !/^[a-f0-9]{128}$/i.test(digest || "")) return false;
   return safeEqual(scryptSync(password, salt, 64).toString("hex"), digest);
 }
-export async function createOperatorSession() {
+export async function createOperatorSession(verifiedMfaVersion?: string) {
+  const mfa = await getOperatorMfaStatus();
+  if (mfa.enabled && verifiedMfaVersion !== mfa.authVersion)
+    throw new Response("Two-step verification is required.", { status: 401 });
+  // A version verified just before a concurrent security change is never accepted.
+  if (
+    verifiedMfaVersion !== undefined &&
+    verifiedMfaVersion !== mfa.authVersion
+  )
+    throw new Response("Security settings changed. Please sign in again.", {
+      status: 401,
+    });
   const payload = Buffer.from(
     JSON.stringify({
       exp: Date.now() + 8 * 3600000,
       nonce: secretToken(),
       version: credentialVersion(),
+      mfaVersion: mfa.authVersion,
+      mfa: mfa.enabled,
     }),
   ).toString("base64url");
   return operatorCookie.serialize(`${payload}.${signature(payload)}`);
@@ -93,10 +107,33 @@ export async function requireOperator(request: Request) {
       value.version !== credentialVersion()
     )
       throw new Error("expired");
+    const mfa = await getOperatorMfaStatus();
+    if (
+      (value.mfaVersion ?? "initial") !== mfa.authVersion ||
+      (mfa.enabled && value.mfa !== true) ||
+      typeof value.nonce !== "string" ||
+      value.nonce.length < 32 ||
+      value.nonce.length > 64
+    )
+      throw new Error("security changed");
     return { actor: "owner", demo: false };
   } catch {
     throw redirect("/operator/login");
   }
+}
+// Never return the enrollment binding from a loader or expose it in a form.
+export async function operatorSessionBinding(request: Request) {
+  const operator = await requireOperator(request);
+  if (operator.demo)
+    throw new Response("Security changes are unavailable in the preview.", {
+      status: 403,
+    });
+  const token = (await operatorCookie.parse(
+    request.headers.get("Cookie"),
+  )) as string;
+  return JSON.parse(
+    Buffer.from(token.split(".")[0], "base64url").toString("utf8"),
+  ).nonce as string;
 }
 export const clearOperatorSession = () =>
   operatorCookie.serialize("", { maxAge: 0 });

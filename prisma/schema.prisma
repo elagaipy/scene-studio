@@ -194,3 +194,29 @@ model Session {
   refreshToken        String?
   refreshTokenExpires DateTime?
 }
+
+// The app has one owner account. No authentication secrets belong to a merchant.
+model OperatorSecurity {
+  id                     String                 @id
+  authVersion            String                 @default("initial")
+  totpSecretEncrypted    String?
+  enabledAt              DateTime?
+  lastAcceptedCounter    Int                    @default(-1)
+  pendingSecretEncrypted String?
+  pendingBindingHash     String?
+  pendingExpiresAt       DateTime?
+  createdAt              DateTime               @default(now())
+  updatedAt              DateTime               @updatedAt
+  recoveryCodes          OperatorRecoveryCode[]
+}
+
+model OperatorRecoveryCode {
+  id        String           @id @default(uuid())
+  ownerId   String
+  hash      String           @unique
+  usedAt    DateTime?
+  createdAt DateTime         @default(now())
+  owner     OperatorSecurity @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@index([ownerId, usedAt])
+}

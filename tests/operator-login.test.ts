@@ -13,7 +13,7 @@ const sessionSecret = "operator-fixture-session-secret-only";
 let temporary: string;
 let db: (typeof import("../app/db.server"))["default"];
 let security: typeof import("../app/services/security.server");
-let login: (typeof import("../app/routes/operator_.login"))["action"];
+let login: (typeof import("../app/services/operator-login-page.server"))["action"];
 let logout: (typeof import("../app/routes/operator_.logout"))["action"];
 
 before(async () => {
@@ -35,12 +35,14 @@ before(async () => {
   assert.equal(migration.status, 0, migration.stdout + migration.stderr);
   db = (await import("../app/db.server")).default;
   security = await import("../app/services/security.server");
-  login = (await import("../app/routes/operator_.login")).action;
+  login = (await import("../app/services/operator-login-page.server")).action;
   logout = (await import("../app/routes/operator_.logout")).action;
 });
 
 beforeEach(async () => {
   await db.rateLimitBucket.deleteMany();
+  await db.operatorRecoveryCode.deleteMany();
+  await db.operatorSecurity.deleteMany();
 });
 
 after(async () => {
@@ -270,4 +272,231 @@ test("missing, tampered, expired and outdated-credential cookies cannot access o
       rejectedSession,
     );
   }
+});
+
+test("two-step setup binds to the signed session, blocks password-only login, and revokes old sessions", async () => {
+  const mfa = await import("../app/services/operator-mfa.server");
+  const { hotp, totpCounter } = await import("../app/domain/operator-totp");
+  const securityRoute =
+    await import("../app/services/operator-security-page.server");
+  const initial = new BrowserCookies();
+  initial.receive(sessionHeaders(await security.createOperatorSession()));
+  const current = new BrowserCookies();
+  current.receive(sessionHeaders(await security.createOperatorSession()));
+  const securityRequest = (
+    fields: Record<string, string>,
+    jar = current,
+    requestOrigin = origin,
+  ) =>
+    argumentsFor(
+      new Request(`${origin}/operator/security.data`, {
+        method: "POST",
+        headers: {
+          Origin: requestOrigin,
+          Cookie: jar.forPath("/operator/security.data"),
+        },
+        body: new URLSearchParams({
+          password,
+          authVersion: "initial",
+          ...fields,
+        }),
+      }),
+    );
+  const missingPassword = await securityRoute.action(
+    securityRequest({ intent: "begin", password: "wrong" }),
+  );
+  assert.equal(missingPassword.init?.status, 401);
+  assert.equal((await mfa.getOperatorMfaStatus()).enrollmentExpiresAt, null);
+  await assert.rejects(
+    securityRoute.action(
+      securityRequest({ intent: "begin" }, current, "https://attacker.example"),
+    ),
+    (error: unknown) => error instanceof Response && error.status === 403,
+  );
+  const start = await securityRoute.action(
+    securityRequest({ intent: "begin" }),
+  );
+  assert.equal(start.init?.status, 200);
+  assert.equal(
+    new Headers(start.init?.headers).get("Cache-Control"),
+    "no-store, private",
+  );
+  const enrollment = start.data.enrollment!;
+  assert.ok(enrollment.qr.startsWith("data:image/png;base64,"));
+  const code = hotp(enrollment.secret, totpCounter(Date.now()));
+  const wrongSession = await securityRoute.action(
+    securityRequest(
+      { intent: "confirm", bindingToken: enrollment.bindingToken, code },
+      initial,
+    ),
+  );
+  assert.equal(wrongSession.init?.status, 400);
+  const confirmed = await securityRoute.action(
+    securityRequest({
+      intent: "confirm",
+      bindingToken: enrollment.bindingToken,
+      code,
+    }),
+  );
+  assert.equal(confirmed.init?.status, 200);
+  assert.equal(confirmed.data.recoveryCodes?.length, 10);
+  current.receive(new Headers(confirmed.init?.headers));
+  const enabled = await mfa.getOperatorMfaStatus();
+  assert.equal(enabled.enabled, true);
+  assert.notEqual(enabled.authVersion, "initial");
+  await assert.rejects(
+    security.requireOperator(protectedRequest("/operator.data", initial)),
+    rejectedSession,
+  );
+  assert.equal(
+    (
+      await security.requireOperator(
+        protectedRequest("/operator.data", current),
+      )
+    ).actor,
+    "owner",
+  );
+  await assert.rejects(
+    security.createOperatorSession(),
+    (error: unknown) => error instanceof Response && error.status === 401,
+  );
+  const noFactor = await login(argumentsFor(loginRequest()));
+  assert.ok(!(noFactor instanceof Response));
+  assert.equal(noFactor.init?.status, 401);
+  const loginWithCode = (factor: string) =>
+    login(
+      argumentsFor(
+        new Request(`${origin}/operator/login.data`, {
+          method: "POST",
+          headers: { Origin: origin },
+          body: new URLSearchParams({ password, code: factor }),
+        }),
+      ),
+    );
+  const replayed = await loginWithCode(code);
+  assert.ok(!(replayed instanceof Response));
+  assert.equal(replayed.init?.status, 401);
+  const fresh = await loginWithCode(
+    hotp(enrollment.secret, totpCounter(Date.now()) + 1),
+  );
+  assert.ok(fresh instanceof Response);
+  assert.equal(fresh.status, 302);
+  const recovered = await loginWithCode(confirmed.data.recoveryCodes![0]);
+  assert.ok(recovered instanceof Response);
+  assert.equal(recovered.status, 302);
+  const reused = await loginWithCode(confirmed.data.recoveryCodes![0]);
+  assert.ok(!(reused instanceof Response));
+  assert.equal(reused.init?.status, 401);
+  const rotated = await securityRoute.action(
+    securityRequest({
+      intent: "rotate",
+      confirm: "yes",
+      authVersion: enabled.authVersion,
+      code: confirmed.data.recoveryCodes![1],
+    }),
+  );
+  assert.equal(rotated.data.recoveryCodes?.length, 10);
+  await assert.rejects(
+    security.requireOperator(protectedRequest("/operator.data", current)),
+    rejectedSession,
+  );
+  current.receive(new Headers(rotated.init?.headers));
+  const rotatedStatus = await mfa.getOperatorMfaStatus();
+  assert.notEqual(rotatedStatus.authVersion, enabled.authVersion);
+  const disabled = await securityRoute.action(
+    securityRequest({
+      intent: "disable",
+      confirm: "yes",
+      authVersion: rotatedStatus.authVersion,
+      code: rotated.data.recoveryCodes![0],
+    }),
+  );
+  assert.equal(disabled.init?.status, 200);
+  await assert.rejects(
+    security.requireOperator(protectedRequest("/operator.data", current)),
+    rejectedSession,
+  );
+  current.receive(new Headers(disabled.init?.headers));
+  assert.equal((await mfa.getOperatorMfaStatus()).enabled, false);
+  assert.equal(
+    (
+      await security.requireOperator(
+        protectedRequest("/operator.data", current),
+      )
+    ).actor,
+    "owner",
+  );
+  await assert.rejects(
+    security.requireOperator(protectedRequest("/operator.data", initial)),
+    rejectedSession,
+  );
+});
+
+test("legacy signed sessions work before enrollment but cannot survive a security-version change", async () => {
+  const payload = Buffer.from(
+    JSON.stringify({
+      exp: Date.now() + 60000,
+      nonce: "fixture-nonce-".repeat(4),
+      version: security
+        .sha256(process.env.OPERATOR_PASSWORD_HASH!)
+        .slice(0, 16),
+    }),
+  ).toString("base64url");
+  const mac = createHmac("sha256", sessionSecret)
+    .update(payload)
+    .digest("base64url");
+  const cookies = new BrowserCookies();
+  cookies.receive(
+    sessionHeaders(
+      await createCookie("__scene_operator", { path: "/" }).serialize(
+        `${payload}.${mac}`,
+      ),
+    ),
+  );
+  assert.equal(
+    (
+      await security.requireOperator(
+        protectedRequest("/operator.data", cookies),
+      )
+    ).actor,
+    "owner",
+  );
+  await db.operatorSecurity.update({
+    where: { id: "owner" },
+    data: { authVersion: "fixture-revoked-version" },
+  });
+  await assert.rejects(
+    security.requireOperator(protectedRequest("/operator.data", cookies)),
+    rejectedSession,
+  );
+});
+
+test("document security POSTs cannot rotate credentials and discard recovery codes", async () => {
+  const securityRoute =
+    await import("../app/services/operator-security-page.server");
+  const cookie = (await security.createOperatorSession()).split(";")[0];
+  const result = await securityRoute.action(
+    argumentsFor(
+      new Request(`${origin}/operator/security`, {
+        method: "POST",
+        headers: {
+          Origin: origin,
+          Cookie: cookie,
+          Accept: "text/html,application/xhtml+xml",
+        },
+        body: new URLSearchParams({
+          password,
+          intent: "begin",
+          authVersion: "initial",
+        }),
+      }),
+    ),
+  );
+  assert.equal(result.init?.status, 409);
+  assert.match(result.data.error || "", /Nothing was changed/);
+  const state = await db.operatorSecurity.findUniqueOrThrow({
+    where: { id: "owner" },
+  });
+  assert.equal(state.pendingSecretEncrypted, null);
+  assert.equal(state.authVersion, "initial");
 });
