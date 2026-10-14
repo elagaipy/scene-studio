@@ -1,5 +1,10 @@
 import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
-import { Outlet, useLoaderData, useRouteError } from "react-router";
+import {
+  Outlet,
+  useLoaderData,
+  useLocation,
+  useRouteError,
+} from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { AppProvider } from "@shopify/shopify-app-react-router/react";
 import { NavMenu } from "@shopify/app-bridge-react";
@@ -12,6 +17,58 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   // eslint-disable-next-line no-undef
   return { apiKey: process.env.SHOPIFY_API_KEY || "", demo };
 };
+
+const merchantLinks = [
+  { href: "/app", label: "Overview", exact: true },
+  { href: "/app/studio", label: "Preview studio" },
+  { href: "/app/usage", label: "Image usage" },
+  { href: "/app/plans", label: "Plans" },
+  { href: "/app/settings", label: "Controls" },
+  { href: "/app/support", label: "Support" },
+];
+
+function DemoSidebar() {
+  const location = useLocation();
+
+  return (
+    <aside className="ss-sidebar" aria-label="Scene Studio navigation">
+      <div className="ss-sidebar-brand">
+        <span className="ss-sidebar-mark" aria-hidden="true">
+          SS
+        </span>
+        <span>
+          <strong>Scene Studio</strong>
+          <small>Merchant workspace</small>
+        </span>
+      </div>
+
+      <nav className="ss-sidebar-nav" aria-label="Merchant workspace">
+        <span className="ss-sidebar-label">Workspace</span>
+        {merchantLinks.map((link) => {
+          const active = link.exact
+            ? location.pathname === link.href
+            : location.pathname.startsWith(link.href);
+          return (
+            <a
+              href={link.href}
+              key={link.href}
+              className={active ? "is-active" : undefined}
+              aria-current={active ? "page" : undefined}
+            >
+              {link.label}
+            </a>
+          );
+        })}
+      </nav>
+
+      <div className="ss-sidebar-footer">
+        <span className="ss-sidebar-label">Tools</span>
+        <a href="/stylist">Shopper workspace</a>
+        <a href="/operator">Operator console</a>
+      </div>
+    </aside>
+  );
+}
 
 export default function App() {
   const { apiKey, demo } = useLoaderData<typeof loader>();
@@ -31,28 +88,17 @@ export default function App() {
         </NavMenu>
       )}
       {demo && (
-        <nav
-          aria-label="Local preview"
-          style={{
-            padding: "12px 24px",
-            background: "#f4f4f4",
-            display: "flex",
-            gap: 18,
-            flexWrap: "wrap",
-          }}
-        >
-          <strong>Local demo · sample data</strong>
-          <a href="/app">Merchant</a>
-          <a href="/app/studio">Studio</a>
-          <a href="/app/usage">Usage</a>
-          <a href="/app/plans">Plans</a>
-          <a href="/app/settings">Controls</a>
-          <a href="/app/support">Support</a>
-          <a href="/stylist">Shopper workspace</a>
-          <a href="/operator">Operator</a>
-        </nav>
+        <div className="ss-app-shell">
+          <DemoSidebar />
+          <main className="ss-app-main">
+            <div className="ss-demo-strip" role="status">
+              Local demo · sample data · no charges
+            </div>
+            <Outlet />
+          </main>
+        </div>
       )}
-      <Outlet />
+      {!demo ? <Outlet /> : null}
     </>
   );
   return demo ? (

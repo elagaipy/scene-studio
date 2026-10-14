@@ -85,8 +85,8 @@ export default function Settings() {
               style their table.
             </s-list-item>
             <s-list-item>
-              Add the Scene Studio app block. Adjust its heading and proxy path
-              to suit your store.
+              Add the Scene Studio app block to a section that supports app
+              blocks, or use an Apps section.
             </s-list-item>
             <s-list-item>
               Save your theme, then test product search, the image preview, and
@@ -105,6 +105,39 @@ export default function Settings() {
           )}
         </s-stack>
       </s-section>
+      <s-section heading="Block appearance">
+        <s-stack direction="block" gap="base">
+          <s-paragraph>
+            Customize each block in your Shopify theme editor. Start with theme
+            styling to inherit your store’s fonts and colors, or choose custom
+            colors for the background, cards, text, buttons, and borders.
+          </s-paragraph>
+          <s-paragraph>
+            Adjust the heading, description, preview button label, width,
+            spacing, rounded corners, and stacked or side-by-side layout.
+            Changes apply to that block and can be previewed before you save.
+          </s-paragraph>
+          <s-paragraph>
+            “Powered by Scene Studio” is required on the free trial. Active paid
+            plans can hide it using the block’s branding setting. Once
+            published, the credit links to our Shopify App Store listing.
+          </s-paragraph>
+          <s-paragraph color="subdued">
+            Use an Online Store 2.0 theme with app block support. Check the
+            block on desktop and mobile before publishing your theme.
+          </s-paragraph>
+          {demo ? (
+            <s-button href="/stylist">Try appearance controls</s-button>
+          ) : (
+            <s-button
+              href={`https://${shop.domain}/admin/themes/current/editor`}
+              target="_blank"
+            >
+              Customize in theme editor
+            </s-button>
+          )}
+        </s-stack>
+      </s-section>
       <s-section heading="Customer photos and preview retention">
         <s-stack direction="block" gap="base">
           <s-paragraph>
@@ -117,8 +150,8 @@ export default function Settings() {
             differ from real product proportions or colors; shoppers should
             check product details before purchasing.
           </s-paragraph>
-          <s-link href="/privacy" target="_blank">
-            Privacy policy
+          <s-link href="/app/support">
+            Ask about privacy and data handling
           </s-link>
         </s-stack>
       </s-section>

@@ -56,7 +56,15 @@ try { npm run hash-password } finally { Remove-Item Env:\NEW_OPERATOR_PASSWORD -
 
 Copy the final `salt:hash` output into the existing private `.env` file after `OPERATOR_PASSWORD_HASH=`. Enter your chosen original password when signing into `/operator/login`; do not enter the hash there. Keep the password and hash out of chat and GitHub. Restart the app after saving `.env`. The local demo has separate authentication behavior; use the configured password for the live app.
 
-## 5. Verify the live integration
+## 5. Configure the Powered by destination after publication
+
+The storefront attribution is required for the zero-price Free/trial tier. A verified paid plan can hide it through the block's branding control. The destination is configured once by the app operator, not separately by each merchant.
+
+Leave `SHOPIFY_APP_STORE_URL` empty while the listing is unpublished. The block displays plain attribution text. Once Shopify publishes the real listing, add its HTTPS URL on `apps.shopify.com` to the hosting provider's environment settings under `SHOPIFY_APP_STORE_URL` and restart the web process. Do not guess a listing slug or link to an unrelated app. This URL is public configuration, not an API secret.
+
+See [theme block customization](THEME-COMPATIBILITY.md) for appearance controls, branding rules and compatibility checks.
+
+## 6. Verify the live integration
 
 After saving the private configuration, restart Shopify development preview and the live worker in separate terminals from this app folder:
 
@@ -70,10 +78,10 @@ npm run worker
 
 Select a test plan in the embedded app, confirm authoritative subscription verification, then enable the widget for a controlled image test. The compiled local demo remains separate and never makes AI or billing calls. Tell Codex that the keys are configured; do not send their values. A live image test should verify one delivered image, one ledger entry and one immutable metering event. Check **Dev Dashboard → Logs → App Billing Event** for event validation; API acceptance alone is not billing confirmation. [Billing-event validation](https://shopify.dev/docs/apps/launch/billing/shopify-app-pricing/subscription-billing/setup-usage-charges#step-3-validate-events-in-the-dev-dashboard)
 
-## 6. GitHub and production hosting
+## 7. GitHub and production hosting
 
-GitHub can hold the source and run the supplied `.github/workflows/ci.yml` checks. Create a private repository for the app source, keep `.env`, databases, storage and generated directories excluded, and store deployment credentials in your eventual hosting provider's private environment settings.
+The source is in the private [elagaipy/scene-studio repository](https://github.com/elagaipy/scene-studio), with `.github/workflows/ci.yml` for checks. Keep `.env`, databases, storage and generated directories excluded, and store deployment credentials in your hosting provider's private environment settings.
 
 GitHub Pages serves static sites. This app requires a running web server, durable worker, PostgreSQL and shared private image storage, so it needs separate production hosting. The supplied Docker Compose configuration can run those processes on a Docker-capable server behind HTTPS. It has not been deployed or tested on a live host. [GitHub Pages scope](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages)
 
-Before production, set the final HTTPS app URL and redirects, create the operator password hash using `npm run hash-password`, configure production database/storage/secrets, and complete [launch checks](LAUNCH.md). Do not publish to the App Store until live generation, billing, privacy, accessibility and deployment checks have passed.
+The next step is choosing a host and domain that support the app's web process, worker, PostgreSQL and shared private filesystem. A Docker-capable server matches the supplied Compose layout. Before production, set the final HTTPS app URL and redirects in a separate production Shopify configuration, create the operator password hash using `npm run hash-password`, configure database/storage/secrets, and complete the ordered [launch checklist](LAUNCH.md). Deployment and App Store submission are separate steps; live generation, plan changes, billing, privacy, accessibility and hosting still require verification.

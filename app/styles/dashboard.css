@@ -7,6 +7,113 @@ body {
     "Segoe UI",
     sans-serif;
 }
+.ss-app-shell {
+  min-height: 100vh;
+  display: flex;
+  align-items: stretch;
+  background: #f6f6f7;
+}
+.ss-sidebar {
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
+  display: flex;
+  flex: 0 0 248px;
+  flex-direction: column;
+  width: 248px;
+  min-height: 100vh;
+  padding: 22px 14px;
+  color: #303030;
+  background: #ffffff;
+  border-right: 1px solid #e3e3e3;
+}
+.ss-sidebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 2px 10px 25px;
+  border-bottom: 1px solid #eeeeee;
+}
+.ss-sidebar-brand > span:last-child {
+  display: grid;
+  gap: 2px;
+}
+.ss-sidebar-brand strong {
+  font-size: 15px;
+  letter-spacing: -0.1px;
+}
+.ss-sidebar-brand small {
+  color: #707070;
+  font-size: 11px;
+}
+.ss-sidebar-mark {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 9px;
+  color: #ffffff;
+  background: #303030;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+.ss-sidebar-nav,
+.ss-sidebar-footer {
+  display: grid;
+  gap: 4px;
+}
+.ss-sidebar-nav {
+  padding-top: 24px;
+}
+.ss-sidebar-footer {
+  margin-top: auto;
+  padding-top: 24px;
+}
+.ss-sidebar-label {
+  padding: 0 12px 7px;
+  color: #8a8a8a;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.ss-sidebar a {
+  display: block;
+  padding: 10px 12px;
+  border-radius: 7px;
+  color: #525252;
+  font-size: 14px;
+  text-decoration: none;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.ss-sidebar a:hover {
+  color: #1f1f1f;
+  background: #f4f4f4;
+}
+.ss-sidebar a.is-active {
+  color: #1f1f1f;
+  background: #e8e8e8;
+  font-weight: 650;
+}
+.ss-sidebar a:focus-visible {
+  outline: 2px solid #005bd3;
+  outline-offset: 2px;
+}
+.ss-app-main {
+  flex: 1;
+  min-width: 0;
+  padding: 14px 24px 48px;
+}
+.ss-demo-strip {
+  max-width: 1200px;
+  margin: 0 auto 12px;
+  color: #616161;
+  font-size: 12px;
+  text-align: right;
+}
 .ss-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -565,6 +672,45 @@ body {
   }
 }
 @media (max-width: 560px) {
+  .ss-app-shell {
+    display: block;
+  }
+  .ss-sidebar {
+    position: static;
+    display: block;
+    width: auto;
+    min-height: 0;
+    padding: 14px 12px 10px;
+    border-right: 0;
+    border-bottom: 1px solid #e3e3e3;
+  }
+  .ss-sidebar-brand {
+    padding: 0 6px 12px;
+  }
+  .ss-sidebar-nav,
+  .ss-sidebar-footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-top: 10px;
+  }
+  .ss-sidebar-footer {
+    margin-top: 0;
+  }
+  .ss-sidebar-label {
+    width: 100%;
+    padding: 0 6px 2px;
+  }
+  .ss-sidebar a {
+    padding: 8px 10px;
+  }
+  .ss-app-main {
+    padding: 10px 12px 32px;
+  }
+  .ss-demo-strip {
+    margin-bottom: 8px;
+    text-align: left;
+  }
   .ss-metrics,
   .ss-plans,
   .op-metrics {

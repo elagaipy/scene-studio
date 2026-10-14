@@ -7,6 +7,7 @@ import prisma from "../db.server";
 import { requireStorefront } from "../services/access.server";
 import { getCatalog, resolveReferences } from "../services/catalog.server";
 import { syncSubscription } from "../services/billing.server";
+import { createStorefrontBrandingResolver } from "../services/branding.server";
 import { reserveGeneration } from "../services/core.server";
 import { previewFailure } from "../services/preview-errors.server";
 import { publicProxyBoundary } from "../services/public-proxy.server";
@@ -24,6 +25,8 @@ import {
   readPrivate,
   savePrivate,
 } from "../services/storage.server";
+const resolveStorefrontBranding =
+  createStorefrontBrandingResolver(syncSubscription);
 const headers = {
   "Cache-Control": "no-store",
   "Referrer-Policy": "no-referrer",
@@ -97,7 +100,12 @@ async function loadProxy({ request }: LoaderFunctionArgs) {
   if (intent !== "session")
     throw new Response("Unknown request", { status: 400 });
   return data(
-    { token: issueStorefrontToken(shop.id), demo, retentionMinutes },
+    {
+      token: issueStorefrontToken(shop.id),
+      demo,
+      retentionMinutes,
+      branding: await resolveStorefrontBranding(shop, demo),
+    },
     { headers },
   );
 }

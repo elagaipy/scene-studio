@@ -1,0 +1,127 @@
+.widget-preview-page {
+  box-sizing: border-box;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 28px 24px 64px;
+  font:
+    16px/1.5 system-ui,
+    sans-serif;
+  color: #26342e;
+  background: #fff;
+}
+.widget-preview-page * {
+  box-sizing: border-box;
+}
+.widget-preview-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  font-size: 14px;
+}
+.widget-preview-nav a {
+  color: #284f43;
+  text-underline-offset: 3px;
+}
+.widget-preview-header {
+  margin: 32px 0 24px;
+}
+.widget-preview-header h1 {
+  font-size: clamp(26px, 4vw, 36px);
+  line-height: 1.2;
+  margin: 0 0 12px;
+  letter-spacing: -0.03em;
+}
+.widget-preview-header p {
+  max-width: 78ch;
+  margin: 0;
+  color: #53625a;
+}
+.widget-preview-controls {
+  padding: 20px;
+  border: 1px solid #c8d0cb;
+  border-radius: 12px;
+  background: #f6f8f6;
+  margin-bottom: 32px;
+}
+.widget-preview-controls summary {
+  cursor: pointer;
+  font-weight: 650;
+  min-height: 32px;
+}
+.widget-preview-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px;
+  margin: 20px 0;
+}
+.widget-preview-fields label {
+  display: grid;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.widget-preview-fields input,
+.widget-preview-fields select {
+  min-width: 0;
+  width: 100%;
+  min-height: 44px;
+  font: inherit;
+  border: 1px solid #899b90;
+  border-radius: 6px;
+  background: #fff;
+  color: #26342e;
+  padding: 8px;
+}
+.widget-preview-fields input[type="range"] {
+  accent-color: #284f43;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.widget-preview-fields input[type="color"] {
+  padding: 4px;
+  cursor: pointer;
+}
+.widget-preview-wide {
+  grid-column: span 2;
+}
+.widget-preview-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.widget-preview-checkbox input {
+  width: 20px;
+  height: 20px;
+  accent-color: #284f43;
+}
+.widget-preview-help {
+  color: #53625a;
+  margin: 8px 0 0;
+  font-size: 14px;
+}
+.widget-preview-page :focus-visible {
+  outline: 2px solid #005bd3;
+  outline-offset: 3px;
+}
+@media (max-width: 1000px) {
+  .widget-preview-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 560px) {
+  .widget-preview-page {
+    padding: 20px 12px 40px;
+  }
+  .widget-preview-controls {
+    padding: 16px;
+  }
+  .widget-preview-fields {
+    grid-template-columns: 1fr;
+  }
+  .widget-preview-wide {
+    grid-column: auto;
+  }
+}

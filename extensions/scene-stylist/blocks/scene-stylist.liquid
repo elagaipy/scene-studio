@@ -1,6 +1,23 @@
-<section class="scene-stylist" data-scene-stylist data-proxy="{{ block.settings.proxy_path | escape }}" data-heading="{{ block.settings.heading | escape }}" {{ block.shopify_attributes }}>
+<section
+  id="SceneStudio-{{ block.id | escape }}"
+  class="scene-stylist"
+  data-scene-stylist
+  data-runtime-url="{{ 'scene-stylist-runtime.js' | asset_url }}"
+  data-load-error="{{ 'scene_stylist.load_error' | t | escape }}"
+  data-proxy="{{ block.settings.proxy_path | escape }}"
+  data-cart-root="{{ routes.root_url | escape }}"
+  data-heading="{{ block.settings.heading | escape }}"
+  data-description="{{ block.settings.description | escape }}"
+  data-button-label="{{ block.settings.button_label | escape }}"
+  data-credit-label="{{ 'scene_stylist.powered_by' | t | escape }}"
+  data-layout="{{ block.settings.layout | escape }}"
+  data-hide-branding="{{ block.settings.hide_branding }}"
+  style="--scene-radius: {{ block.settings.corner_radius }}px; --scene-padding: {{ block.settings.padding }}px; --scene-gap: {{ block.settings.gap }}px; --scene-max-width: {{ block.settings.max_width }}px;{% if block.settings.color_mode == 'custom' %} --scene-background: {{ block.settings.background_color }}; --scene-ink: {{ block.settings.text_color }}; --scene-surface: {{ block.settings.surface_color }}; --scene-accent: {{ block.settings.accent_color }}; --scene-button-text: {{ block.settings.button_text_color }}; --scene-line: {{ block.settings.border_color }};{% endif %}"
+  {{ block.shopify_attributes }}
+>
   <h2>{{ block.settings.heading | escape }}</h2>
-  <p>{{ 'scene_stylist.description' | t | escape }}</p>
+  <p>{{ block.settings.description | escape }}</p>
+  <p class="scene-branding" data-scene-branding>{{ 'scene_stylist.powered_by' | t | escape }}</p>
   <noscript>{{ 'scene_stylist.noscript' | t | escape }}</noscript>
 </section>
 
@@ -12,6 +29,24 @@
   "stylesheet": "scene-stylist.css",
   "settings": [
     {"type":"text","id":"heading","label":"Heading","default":"Set your scene"},
+    {"type":"textarea","id":"description","label":"Description","default":"Find your pieces. See them together. Bring your selection home."},
+    {"type":"text","id":"button_label","label":"Preview button label","default":"Generate a preview"},
+    {"type":"select","id":"layout","label":"Layout","options":[{"value":"split","label":"Catalog and selection side by side"},{"value":"stacked","label":"Catalog above selection"}],"default":"split","info":"Small blocks and mobile screens always stack automatically."},
+    {"type":"header","content":"Appearance"},
+    {"type":"select","id":"color_mode","label":"Colors","options":[{"value":"theme","label":"Inherit theme"},{"value":"custom","label":"Custom colors"}],"default":"theme","info":"The block inherits your theme font and surrounding colors. Custom colors apply only when selected."},
+    {"type":"color","id":"background_color","label":"Background","default":"#f8f6f1"},
+    {"type":"color","id":"text_color","label":"Text","default":"#26332e"},
+    {"type":"color","id":"surface_color","label":"Cards and fields","default":"#ffffff"},
+    {"type":"color","id":"accent_color","label":"Buttons and accents","default":"#334b3d"},
+    {"type":"color","id":"button_text_color","label":"Button text","default":"#ffffff"},
+    {"type":"color","id":"border_color","label":"Borders","default":"#b0b7b2"},
+    {"type":"range","id":"corner_radius","label":"Corner radius","min":0,"max":32,"step":2,"unit":"px","default":16},
+    {"type":"range","id":"padding","label":"Block padding","min":0,"max":48,"step":4,"unit":"px","default":24},
+    {"type":"range","id":"gap","label":"Column spacing","min":12,"max":40,"step":4,"unit":"px","default":24},
+    {"type":"range","id":"max_width","label":"Maximum width","min":600,"max":1600,"step":40,"unit":"px","default":1280},
+    {"type":"header","content":"Branding"},
+    {"type":"checkbox","id":"hide_branding","label":"Hide Powered by Scene Studio","default":false,"info":"Available with an active paid plan. Free plans and trials always show the credit. The link is enabled after the app's Shopify App Store listing is published."},
+    {"type":"header","content":"Connection"},
     {"type":"text","id":"proxy_path","label":"App proxy path","default":"/apps/scene-studio","info":"Use the path configured for this app under Shopify app proxy settings."}
   ]
 }

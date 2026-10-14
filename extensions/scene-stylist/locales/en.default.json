@@ -1,6 +1,8 @@
 {
   "scene_stylist": {
     "description": "Find your pieces, see them together, and bring your selection home.",
-    "noscript": "Please enable JavaScript to use the styling workspace."
+    "noscript": "Please enable JavaScript to use the styling workspace.",
+    "powered_by": "Powered by Scene Studio",
+    "load_error": "The styling workspace could not load. Refresh the page to try again."
   }
 }

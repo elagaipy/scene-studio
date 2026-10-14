@@ -146,6 +146,12 @@ export default function Plans() {
                     <s-list-item>Catalog-based shopper previews</s-list-item>
                     <s-list-item>Image and budget controls</s-list-item>
                     <s-list-item>Usage dashboard and support</s-list-item>
+                    <s-list-item>Theme editor appearance controls</s-list-item>
+                    <s-list-item>
+                      {plan.key === "trial"
+                        ? "Powered by Scene Studio branding included"
+                        : "Option to hide Scene Studio branding"}
+                    </s-list-item>
                   </s-unordered-list>
                   {demo ? (
                     <Form method="post">
