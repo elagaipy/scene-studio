@@ -42,7 +42,8 @@ const operatorCookie = createCookie("__scene_operator", {
   httpOnly: true,
   sameSite: "strict",
   secure: process.env.NODE_ENV === "production",
-  path: "/operator",
+  // React Router also fetches /operator.data, outside the /operator path boundary.
+  path: "/",
   maxAge: 8 * 60 * 60,
 });
 function signature(value: string) {
@@ -99,6 +100,8 @@ export async function requireOperator(request: Request) {
 }
 export const clearOperatorSession = () =>
   operatorCookie.serialize("", { maxAge: 0 });
+export const clearLegacyOperatorSession = () =>
+  operatorCookie.serialize("", { path: "/operator", maxAge: 0 });
 
 export function issueStorefrontToken(shopId: string) {
   const payload = Buffer.from(

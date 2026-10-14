@@ -10,6 +10,7 @@ import {
 import { isDemo } from "../services/config.server";
 import {
   assertSameOrigin,
+  clearLegacyOperatorSession,
   createOperatorSession,
   rateLimit,
   verifyOperatorPassword,
@@ -29,9 +30,10 @@ export async function action({ request }: ActionFunctionArgs) {
   const password = String(form.get("password") || "");
   if (password.length > 1024 || !verifyOperatorPassword(password))
     return data({ error: "Invalid password." }, { status: 401 });
-  return redirect("/operator", {
-    headers: { "Set-Cookie": await createOperatorSession() },
-  });
+  const headers = new Headers();
+  headers.append("Set-Cookie", await clearLegacyOperatorSession());
+  headers.append("Set-Cookie", await createOperatorSession());
+  return redirect("/operator", { headers });
 }
 export default function Login() {
   const result = useActionData<typeof action>(),
