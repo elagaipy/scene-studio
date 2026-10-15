@@ -79,30 +79,82 @@ export default function Settings() {
       </s-section>
       <s-section heading="Add the shopper experience">
         <s-stack direction="block" gap="base">
+          <s-paragraph>
+            Scene Studio requires an Online Store 2.0 theme with JSON templates
+            and app block support. You can use a home, product, collection, or
+            page template when its sections accept app blocks. Vintage themes,
+            checkout pages, and headless storefronts are not supported.
+          </s-paragraph>
           <s-ordered-list>
             <s-list-item>
-              Open your theme editor and choose the page where shoppers will
-              style their table.
+              Choose a theme below to open Online Store &gt; Themes. Find the
+              theme you want to use and select Edit theme. Start with a duplicate
+              or draft theme if you want to try the setup before going live.
             </s-list-item>
             <s-list-item>
-              Add the Scene Studio app block to a section that supports app
-              blocks, or use an Apps section.
+              In the theme editor, choose the page template where shoppers will
+              create previews. In a compatible section, select Add block &gt;
+              Apps &gt; Scene styling workspace. If the section does not accept
+              app blocks, use Add section &gt; Apps and select Scene styling
+              workspace instead.
             </s-list-item>
             <s-list-item>
-              Save your theme, then test product search, the image preview, and
-              add to cart.
+              Select the block to adjust its heading, colors, layout, and spacing.
+              Preview your changes on desktop and mobile, then save the theme.
+              Saving a draft theme does not publish it to your storefront.
+            </s-list-item>
+            <s-list-item>
+              Return here, enable image generation for shoppers, and save your
+              settings. Check that your plan or custom allowance is active and
+              your image limits allow another preview.
+            </s-list-item>
+            <s-list-item>
+              Open the theme preview and test product selection, variants,
+              quantities, a generated preview, and add to cart. Review the consent
+              and AI provider notice before generating. Upload only photos you
+              have permission to use. Publish the theme only when you are happy
+              with the result.
             </s-list-item>
           </s-ordered-list>
           {demo ? (
             <s-button href="/stylist">Open local shopper preview</s-button>
           ) : (
-            <s-button
-              href={`https://${shop.domain}/admin/themes/current/editor`}
-              target="_blank"
-            >
-              Open theme editor
-            </s-button>
+            <s-stack direction="inline" gap="base">
+              <s-button
+                href={`https://${shop.domain}/admin/themes`}
+                target="_blank"
+              >
+                Choose a theme
+              </s-button>
+              <s-button
+                href={`https://${shop.domain}/admin/themes/current/editor`}
+                target="_blank"
+                variant="tertiary"
+              >
+                Open current theme
+              </s-button>
+            </s-stack>
           )}
+          <s-paragraph>
+            To move the block, drag its handle in the theme editor sidebar to
+            another supported position. To remove it, select Scene styling
+            workspace and choose Remove block. Save after either change.
+            Removing the block does not cancel your plan; manage your plan in
+            the app. If you switch themes, add the block to the new theme too.
+          </s-paragraph>
+          <s-paragraph color="subdued">
+            If Scene styling workspace is missing from the Apps picker, check
+            that Scene Studio is installed and try an Apps section on a supported
+            template. If your theme has no app block support, choose a compatible
+            theme or contact support. No theme code edits are needed.
+          </s-paragraph>
+          <s-link
+            href="https://help.shopify.com/en/manual/online-store/themes/customizing-themes/apps"
+            target="_blank"
+          >
+            Shopify guide to adding app blocks
+          </s-link>
+          <s-link href="/app/support">Get theme setup help</s-link>
         </s-stack>
       </s-section>
       <s-section heading="Block appearance">
