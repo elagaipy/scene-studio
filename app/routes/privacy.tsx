@@ -45,7 +45,7 @@ export default function Privacy() {
             approximate dimensions, selected products, optional uploaded photo
             and the resulting preview. Photos are optional and require
             confirmation that you have permission to upload them and allow
-            processing by OpenAI.
+            processing by the AI provider named beside the photo consent.
           </li>
           <li>
             <strong>Service records:</strong> generation status, timestamps,
@@ -64,10 +64,11 @@ export default function Privacy() {
       <section aria-labelledby="sharing">
         <h2 id="sharing">Who processes or can see it</h2>
         <p>
-          OpenAI receives the scene description, selected product details and
-          images, and any uploaded photo needed for generation. Shopify provides
-          store authentication, product data and app billing. Our hosting
-          services store and process the app’s records and private files.
+          The active AI provider (OpenAI or Google Gemini, shown in the widget)
+          receives the scene description, selected product details and images,
+          and any uploaded photo needed for generation. Shopify provides store
+          authentication, product data and app billing. Our hosting services
+          store and process the app’s records and private files.
         </p>
         <p>
           Authorized staff of the store can see its generation activity and
@@ -87,6 +88,31 @@ export default function Privacy() {
             rel="noreferrer"
           >
             OpenAI’s data controls
+          </a>
+          .
+        </p>
+        <p>
+          When Google Gemini is selected, Scene Studio requires the operator to
+          use a Google Cloud project with billing enabled. Under Google’s paid
+          API terms, submitted content and responses are not used to improve its
+          products. Google may retain prompts, context and outputs for abuse
+          monitoring for 55 days, with authorized review of flagged material.
+          Scene Studio’s preview expiry does not delete provider records or
+          guarantee Zero Data Retention. See{" "}
+          <a
+            href="https://ai.google.dev/gemini-api/terms"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Google’s API data terms
+          </a>{" "}
+          and{" "}
+          <a
+            href="https://ai.google.dev/gemini-api/docs/usage-policies"
+            target="_blank"
+            rel="noreferrer"
+          >
+            abuse-monitoring policy
           </a>
           .
         </p>

@@ -16,6 +16,7 @@ type BrandingShop = Pick<
 const SUBSCRIPTION_MAX_AGE_MS = 300_000;
 const REFRESH_RETRY_MS = 60_000;
 const MAX_REFRESH_ENTRIES = 128;
+const APP_HOME_URL = "https://scene-studio.online/";
 
 function paidPlan(planKey: string): boolean {
   return PLAN_LIST.some(
@@ -55,7 +56,10 @@ export function storefrontBranding(
     shop.periodStart.getTime() <= currentTime &&
     shop.periodEnd.getTime() > currentTime;
 
-  return { required: !canHide, url: appStoreListingUrl(listingUrl) };
+  return {
+    required: !canHide,
+    url: appStoreListingUrl(listingUrl) || APP_HOME_URL,
+  };
 }
 
 type BrandingTenant = BrandingShop & Pick<Shop, "id" | "domain">;

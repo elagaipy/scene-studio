@@ -66,7 +66,7 @@ export default function OperatorPlans() {
           <OperatorIcon name="images" />
         </span>
         <div>
-          <strong>Free to the merchant. You cover the OpenAI costs.</strong>
+          <strong>Free to the merchant. You cover the AI provider costs.</strong>
           <p>
             Each activation has a fixed image limit and expiry. It does not
             renew automatically or cancel an existing Shopify subscription.

@@ -264,3 +264,21 @@ model CustomPlanAssignment {
   @@index([shopId, status, endsAt])
   @@index([shopId, startsAt])
 }
+
+// Singleton selection is versioned; keys are isolated by provider and never serialized.
+model AIProviderSettings {
+  id        String   @id @default("global")
+  provider  String
+  model     String
+  preset    String
+  version   Int      @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model AIProviderCredential {
+  provider           String   @id
+  keyEncrypted       String?
+  disableEnvFallback Boolean  @default(false)
+  updatedAt          DateTime @updatedAt
+}

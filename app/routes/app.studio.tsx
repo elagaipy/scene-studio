@@ -10,6 +10,7 @@ import {
   reserveGeneration,
 } from "../services/core.server";
 import { syncSubscription } from "../services/billing.server";
+import { resolveImageProviderConfig } from "../services/ai-provider-settings.server";
 import { getActiveCustomPlanAssignment } from "../services/custom-plans.server";
 import {
   count,
@@ -88,17 +89,10 @@ export async function action({ request }: ActionFunctionArgs) {
       { status: 400 },
     );
   try {
+    const ai = demo
+      ? { provider: "openai", version: 0 }
+      : await resolveImageProviderConfig();
     if (!demo) {
-      if (!process.env.OPENAI_API_KEY || !process.env.OPENAI_IMAGE_MODEL)
-        return data(
-          {
-            error:
-              "Image generation is temporarily unavailable. Please contact support.",
-            errors,
-            jobId: undefined,
-          },
-          { status: 503 },
-        );
       try {
         if (!(await getActiveCustomPlanAssignment(shop.id))) {
           await syncSubscription(shop.id, shop.domain);
@@ -121,6 +115,8 @@ export async function action({ request }: ActionFunctionArgs) {
       style,
       inputJson: JSON.stringify({
         kind: "merchant",
+        aiProvider: ai.provider,
+        aiConfigVersion: ai.version,
         products: [],
         tableWidth: width ? Number(width) : undefined,
       }),

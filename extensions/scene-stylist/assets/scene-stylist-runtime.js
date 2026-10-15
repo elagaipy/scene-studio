@@ -12,10 +12,12 @@
     const lifecycle = new AbortController();
     let catalogRequest;
     let wake;
+    let resetProgress = () => {};
     const destroy = () => {
       lifecycle.abort();
       catalogRequest?.abort();
       wake?.();
+      resetProgress();
       instances.delete(root);
       delete root.dataset.ready;
     };
@@ -59,6 +61,9 @@
       requestId = null,
       polling = false,
       cartPending = false,
+      aiProviderLabel = "OpenAI",
+      aiProvider = "openai",
+      aiConfigVersion = 0,
       branding = { required: true, url: null };
     const url = (params) => `${base}?${new URLSearchParams(params)}`;
     const api = async (params, options) => {
@@ -72,10 +77,13 @@
         ? await response.json()
         : { error: "Styling is temporarily unavailable. Try again later." };
       if (!response.ok)
-        throw new Error(
-          body.error ||
-            body.message ||
-            `Styling unavailable (${response.status}).`,
+        throw Object.assign(
+          new Error(
+            body.error ||
+              body.message ||
+              `Styling unavailable (${response.status}).`,
+          ),
+          { code: body.code },
         );
       return body;
     };
@@ -184,20 +192,24 @@
         class: "scene-consent",
         for: consent.id,
       });
-    consentLabel.append(
-      consent,
-      el(
-        "span",
-        "I agree to send this photo to OpenAI to create a preview. Preview access expires after 15 minutes, and temporary images are automatically deleted.",
-      ),
-    );
+    const consentText = el("span", "", { "data-scene-consent-text": "" });
+    consentLabel.append(consent, consentText);
     controls.append(consentLabel);
+    const disclosure = el("p", "", { class: "scene-muted scene-disclosure" }),
+      processorText = el("span", "", { "data-scene-processor": "" }),
+      privacyLink = el("a", "Read the privacy policy", {
+        href: "https://scene-studio.online/privacy",
+        target: "_blank",
+        rel: "noopener noreferrer",
+      });
+    disclosure.append(processorText, " ", privacyLink);
     controls.append(
       el(
         "p",
-        "Previews are illustrative. Shape, placement and scale may vary. OpenAI retention is governed by its data policy, separately from app storage.",
+        "Previews are illustrative. Shape, placement and scale may vary.",
         { class: "scene-muted" },
       ),
+      disclosure,
     );
     const generate = el("button", "Generate a preview", {
         type: "submit",
@@ -210,7 +222,100 @@
         "aria-live": "polite",
       });
     controls.append(generate);
-    panel.append(preview);
+    const progress = el("div", "", { class: "scene-progress" }),
+      progressArt = el("div", "", {
+        class: "scene-progress-art",
+        "aria-hidden": "true",
+      }),
+      progressText = el("p", "", {
+        class: "scene-progress-title",
+        role: "status",
+        "aria-live": "polite",
+        "aria-atomic": "true",
+      }),
+      progressSteps = el("div", "", {
+        class: "scene-progress-steps",
+        "aria-hidden": "true",
+      });
+    for (const shape of ["table", "vase", "cup", "plate", "spark"])
+      progressArt.append(el("span", "", { class: `scene-art-${shape}` }));
+    const stages = ["queued", "creating", "delivering"];
+    const stageNodes = stages.map((stage) =>
+      el(
+        "span",
+        root.dataset[`label${stage[0].toUpperCase() + stage.slice(1)}`] ||
+          stage[0].toUpperCase() + stage.slice(1),
+      ),
+    );
+    progressSteps.append(...stageNodes);
+    progress.append(progressArt, progressText, progressSteps);
+    progress.hidden = true;
+    panel.append(progress, preview);
+    const setStage = (stage) => {
+      if (progress.dataset.stage === stage) return;
+      progress.dataset.stage = stage;
+      progress.hidden = false;
+      preview.setAttribute("aria-busy", "true");
+      const labels = {
+        submitting:
+          root.dataset.stageSubmitting || "Sending your preview request…",
+        queued: root.dataset.stageQueued || "Your scene is in the queue",
+        creating: demo
+          ? root.dataset.stageDemo || "Preparing your sample scene"
+          : root.dataset.stageCreating || "Creating your scene",
+        delivering:
+          root.dataset.stageDelivering || "Loading your finished preview…",
+      };
+      progressText.textContent = labels[stage];
+      const current = stages.indexOf(stage);
+      stageNodes.forEach((node, index) => {
+        node.className =
+          index === current
+            ? "scene-stage-active"
+            : index < current
+              ? "scene-stage-complete"
+              : "";
+      });
+    };
+    resetProgress = () => {
+      progress.hidden = true;
+      delete progress.dataset.stage;
+      progressText.textContent = "";
+      preview.setAttribute("aria-busy", "false");
+    };
+    const loadPreview = (image, imageUrl) =>
+      new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => failed(), 30000);
+        const loaded = () => finish();
+        const failed = () =>
+          finish(
+            new Error(
+              root.dataset.previewLoadError ||
+                "The preview could not load. Try again to retrieve your preview.",
+            ),
+          );
+        const aborted = () =>
+          finish(
+            Object.assign(new Error("Aborted"), {
+              name: "AbortError",
+            }),
+          );
+        function finish(error) {
+          clearTimeout(timeout);
+          image.removeEventListener("load", loaded);
+          image.removeEventListener("error", failed);
+          lifecycle.signal.removeEventListener("abort", aborted);
+          if (error) {
+            image.remove();
+            reject(error);
+          } else resolve();
+        }
+        image.addEventListener("load", loaded, { once: true });
+        image.addEventListener("error", failed, { once: true });
+        lifecycle.signal.addEventListener("abort", aborted, { once: true });
+        if (lifecycle.signal.aborted) aborted();
+        else image.setAttribute("src", imageUrl);
+      });
     const cart = el("button", "Add selection to bag", {
       type: "button",
       class: "scene-secondary scene-full",
@@ -236,21 +341,34 @@
       credit.hidden =
         branding.required === false && root.dataset.hideBranding === "true";
       const creditLabel = root.dataset.creditLabel || "Powered by Scene Studio";
-      credit.replaceChildren(creditLabel);
-      if (
+      const creditUrl =
         typeof branding.url === "string" &&
-        /^https:\/\/apps\.shopify\.com\/[a-z0-9][a-z0-9-]*\/?$/i.test(
+        /^https:\/\/apps\.shopify\.com\/[a-z0-9]+(?:-[a-z0-9]+)*\/?$/.test(
           branding.url,
         )
-      ) {
-        credit.replaceChildren(
-          el("a", creditLabel, {
-            href: branding.url,
-            target: "_blank",
-            rel: "noopener noreferrer",
-          }),
-        );
-      }
+          ? branding.url
+          : "https://scene-studio.online/";
+      credit.replaceChildren(
+        el("a", creditLabel, {
+          href: creditUrl,
+          target: "_blank",
+          rel: "noopener noreferrer",
+        }),
+      );
+      const storeName = root.dataset.storeName?.trim() || "this store";
+      consentText.textContent = (
+        root.dataset.consentTemplate ||
+        "I agree to send this photo to [store name] to create a preview. Preview access expires after 15 minutes, and temporary images are automatically deleted."
+      ).replace("[store name]", () => storeName);
+      processorText.textContent = demo
+        ? root.dataset.demoDisclosure ||
+          "This sample workspace uses sample images. No photo or prompt is sent to an AI provider."
+        : (
+            root.dataset.providerDisclosure ||
+            "Scene Studio sends your prompt, selected product images and any uploaded photo to [provider] to create the preview. Provider retention follows its own data policy, separately from app storage."
+          ).replace("[provider]", () => aiProviderLabel);
+      privacyLink.textContent =
+        root.dataset.privacyLabel || "Read the privacy policy";
       root.style.setProperty("--scene-theme-ink", getComputedStyle(root).color);
       let ancestor = root;
       let surface;
@@ -467,11 +585,14 @@
       renderSelection();
       generate.textContent = "Creating your preview…";
       preview.replaceChildren();
+      setStage("submitting");
       try {
         requestId = requestId || uid();
         const form = new FormData();
         form.set("session", session);
         form.set("requestId", requestId);
+        form.set("aiProvider", aiProvider);
+        form.set("aiConfigVersion", String(aiConfigVersion));
         form.set(
           "selection",
           JSON.stringify(
@@ -487,6 +608,8 @@
         if (photo.files[0]) form.set("photo", photo.files[0]);
         if (consent.checked) form.set("consent", "yes");
         const result = await api({}, { method: "POST", body: form });
+        if (lifecycle.signal.aborted || !root.isConnected) return;
+        setStage("queued");
         message(
           demo
             ? "Creating a sample preview. No AI request or Shopify charge."
@@ -505,19 +628,27 @@
             job: result.jobId,
             token: result.token,
           });
+          if (lifecycle.signal.aborted || !root.isConnected) return;
           if (state.status === "succeeded") {
+            setStage("delivering");
             const image = el("img", "", {
-              src: url({
-                intent: "image",
-                job: result.jobId,
-                token: result.token,
-              }),
               alt: "Illustrative styling preview of your selection",
               width: "1024",
               height: "1024",
             });
-            preview.append(
+            image.hidden = true;
+            preview.append(image);
+            await loadPreview(
               image,
+              url({
+                intent: "image",
+                job: result.jobId,
+                token: result.token,
+              }),
+            );
+            if (lifecycle.signal.aborted || !root.isConnected) return;
+            image.hidden = false;
+            preview.append(
               el(
                 "p",
                 demo
@@ -530,6 +661,8 @@
             requestId = null;
             break;
           }
+          if (state.status === "running") setStage("creating");
+          else if (state.status === "queued") setStage("queued");
           if (["failed", "uncertain"].includes(state.status))
             throw new Error(state.message || "Preview could not be delivered.");
         }
@@ -540,8 +673,19 @@
             true,
           );
       } catch (error) {
+        if (error.code === "AI_CONFIGURATION_CHANGED") {
+          consent.checked = false;
+          session = null;
+          message(
+            root.dataset.providerChanged ||
+              "The image provider has changed. Refresh this page, review the updated privacy disclosure, and consent again before sending your photo.",
+            true,
+          );
+          return;
+        }
         if (error.name !== "AbortError") message(error.message, true);
       } finally {
+        resetProgress();
         polling = false;
         generate.textContent = root.dataset.buttonLabel || "Generate a preview";
         renderSelection();
@@ -627,6 +771,14 @@
       session = result.token;
       demo = result.demo;
       branding = result.branding || { required: true, url: null };
+      aiProviderLabel =
+        result.aiProviderLabel === "Google Gemini" ? "Google Gemini" : "OpenAI";
+      aiProvider = result.aiProvider === "gemini" ? "gemini" : "openai";
+      aiConfigVersion =
+        Number.isSafeInteger(result.aiConfigVersion) &&
+        result.aiConfigVersion >= 0
+          ? result.aiConfigVersion
+          : 0;
       appearance();
       if (demo)
         message(

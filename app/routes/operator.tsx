@@ -71,6 +71,12 @@ export default function OperatorLayout() {
         (pathname === "/operator" && hash === "#support-queue"),
     },
     {
+      label: "AI settings",
+      to: "/operator/ai",
+      icon: "images",
+      active: pathname.startsWith("/operator/ai"),
+    },
+    {
       label: "Security",
       to: "/operator/security",
       icon: "shield",

@@ -1,4 +1,15 @@
-import { isDemo, requiredEnv } from "./config.server";
+import { isDemo } from "./config.server";
+import sharp from "sharp";
+import {
+  isAIProvider,
+  isAIPreset,
+  isAllowedAIModel,
+  qualityForPreset,
+} from "../domain/ai-provider-settings";
+import {
+  resolveImageProviderConfig,
+  type ResolvedImageProviderConfig,
+} from "./ai-provider-settings.server";
 import { boundedBody, normalizePhoto, readPrivate } from "./storage.server";
 import type { ProductReference } from "./catalog.server";
 export class ProviderError extends Error {
@@ -15,6 +26,8 @@ export type GenerationInput = {
   kind?: string;
   consent?: boolean;
   hasTablePhoto?: boolean;
+  aiProvider?: string;
+  aiConfigVersion?: number;
 };
 export function buildScenePrompt(
   prompt: string,
@@ -36,6 +49,7 @@ export async function generateImage(
     sourceKey: string | null;
   },
   fetcher: typeof fetch = fetch,
+  configuration?: ResolvedImageProviderConfig,
 ): Promise<{ bytes: Buffer; extension: "png" | "svg" }> {
   if (isDemo)
     return {
@@ -44,139 +58,383 @@ export async function generateImage(
       ),
       extension: "svg",
     };
-  const input = JSON.parse(job.inputJson) as GenerationInput,
-    form = new FormData();
-  form.set("model", requiredEnv("OPENAI_IMAGE_MODEL"));
-  form.set("prompt", buildScenePrompt(job.prompt, job.style, input));
-  form.set("n", "1");
-  form.set("size", "1024x1024");
-  form.set("quality", process.env.OPENAI_IMAGE_QUALITY || "medium");
-  form.set("output_format", "png");
-  let references = 0;
-  if (job.sourceKey) {
-    const bytes = await readPrivate(job.sourceKey);
-    form.append(
-      "image[]",
-      new Blob([new Uint8Array(bytes)], { type: "image/png" }),
-      "table.png",
+  let config: ResolvedImageProviderConfig;
+  try {
+    config = Object.freeze({
+      ...(configuration ?? (await resolveImageProviderConfig())),
+    });
+  } catch {
+    throw new ProviderError(
+      "Image generation is not configured. Please contact support.",
+      false,
     );
-    references++;
   }
-  for (const reference of input.products || []) {
-    const url = new URL(reference.imageUrl);
+  if (
+    !isAIProvider(config.provider) ||
+    !isAIPreset(config.preset) ||
+    !isAllowedAIModel(config.provider, config.model) ||
+    config.quality !== qualityForPreset(config.preset) ||
+    !config.apiKey
+  ) {
+    throw new ProviderError(
+      "Image generation is not configured. Please contact support.",
+      false,
+    );
+  }
+  let input: GenerationInput;
+  try {
+    input = JSON.parse(job.inputJson);
     if (
-      url.protocol !== "https:" ||
-      url.hostname !== "cdn.shopify.com" ||
-      url.username ||
-      url.password
+      !input ||
+      typeof input !== "object" ||
+      (input.products !== undefined && !Array.isArray(input.products)) ||
+      (input.products?.length ?? 0) > 6
     )
-      throw new ProviderError("Product image host was not allowed.", false);
-    let image: Response;
+      throw new Error();
+  } catch {
+    throw new ProviderError(
+      "Preview details could not be read. Please create a new preview.",
+      false,
+    );
+  }
+  if (
+    (input.aiProvider !== undefined && input.aiProvider !== config.provider) ||
+    (input.aiConfigVersion !== undefined &&
+      input.aiConfigVersion !== config.version) ||
+    // Historical photo consent named OpenAI. Incomplete legacy markers cannot
+    // authorize sharing that upload with another image processor.
+    (job.sourceKey &&
+      config.provider !== "openai" &&
+      (input.aiProvider === undefined || input.aiConfigVersion === undefined))
+  ) {
+    throw new ProviderError(
+      "AI settings changed before this preview started. Please create a new preview.",
+      false,
+    );
+  }
+  // Validate every destination before even starting a reference download. No
+  // operator or shopper can supply an API base URL, redirect, or credential URL.
+  const urls = (input.products ?? []).map((reference) => {
     try {
-      image = await fetcher(url, {
-        redirect: "error",
-        signal: AbortSignal.timeout(20000),
-      });
+      const url = new URL(reference.imageUrl);
+      if (
+        url.protocol !== "https:" ||
+        url.hostname !== "cdn.shopify.com" ||
+        url.port ||
+        url.username ||
+        url.password
+      )
+        throw new Error();
+      return url;
     } catch {
-      throw new ProviderError("Product reference could not be loaded.", false);
+      throw new ProviderError("Product image host was not allowed.", false);
     }
-    if (!image.ok)
-      throw new ProviderError("Product reference could not be loaded.", false);
-    const bytes = await normalizePhoto(
-      await boundedBody(
-        new Request("https://image.local", {
-          method: "POST",
-          body: image.body,
-          duplex: "half",
-        } as RequestInit),
-        6 * 1024 * 1024,
-      ),
-    );
-    form.append(
-      "image[]",
-      new Blob([new Uint8Array(bytes)], { type: "image/png" }),
-      `product-${references++}.png`,
-    );
+  });
+  const references: Buffer[] = [];
+  if (job.sourceKey) {
+    try {
+      references.push(await normalizePhoto(await readPrivate(job.sourceKey)));
+    } catch {
+      throw new ProviderError(
+        "The uploaded photo is no longer available. Please upload it again.",
+        false,
+      );
+    }
   }
-  let response: Response;
-  try {
-    response = await fetcher(
-      `https://api.openai.com/v1/images/${references ? "edits" : "generations"}`,
-      references
-        ? {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${requiredEnv("OPENAI_API_KEY")}`,
-            },
-            body: form,
-            signal: AbortSignal.timeout(180000),
+  const downloaded = new Array<Buffer>(urls.length);
+  let next = 0;
+  // Two bounded workers preserve catalog order while avoiding six sequential
+  // CDN round trips. All workers settle before any provider request can begin.
+  const workers = await Promise.allSettled(
+    Array.from({ length: Math.min(2, urls.length) }, async () => {
+      while (next < urls.length) {
+        const index = next++;
+        try {
+          const response = await fetcher(urls[index], {
+            redirect: "error",
+            signal: AbortSignal.timeout(20_000),
+          });
+          if (!response.ok) {
+            await response.body?.cancel();
+            throw new Error();
           }
-        : {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${requiredEnv("OPENAI_API_KEY")}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(
-              Object.fromEntries(
-                [...form.entries()]
-                  .filter(([key]) => key !== "image[]")
-                  .map(([key, value]) => [
-                    key,
-                    key === "n" ? Number(value) : value,
-                  ]),
-              ),
-            ),
-            signal: AbortSignal.timeout(180000),
-          },
-    );
-  } catch {
-    throw new ProviderError(
-      "Generation outcome is unknown. Support will review it; it will not be retried automatically.",
-      true,
-    );
+          const bytes = await boundedBody(
+            new Request("https://image.local", {
+              method: "POST",
+              headers: {
+                "Content-Length": response.headers.get("Content-Length") || "0",
+              },
+              body: response.body,
+              duplex: "half",
+            } as RequestInit),
+            6 * 1024 * 1024,
+          );
+          downloaded[index] = await normalizePhoto(bytes);
+        } catch {
+          throw new ProviderError(
+            "Product reference could not be loaded.",
+            false,
+          );
+        }
+      }
+    }),
+  );
+  if (workers.some((result) => result.status === "rejected"))
+    throw new ProviderError("Product reference could not be loaded.", false);
+  references.push(...downloaded);
+  const prompt = buildScenePrompt(job.prompt, job.style, {
+    ...input,
+    hasTablePhoto: !!job.sourceKey,
+  });
+  const response =
+    config.provider === "openai"
+      ? await requestOpenAI(
+          config,
+          prompt,
+          references,
+          !!job.sourceKey,
+          fetcher,
+        )
+      : await requestGemini(config, prompt, references, fetcher);
+  const result = await readProviderJSON(
+    response,
+    config.provider === "openai" ? 16 * 1024 * 1024 : 32 * 1024 * 1024,
+  );
+  let data: unknown;
+  if (config.provider === "openai") {
+    data =
+      result && Array.isArray(result.data) && result.data.length === 1
+        ? result.data[0]?.b64_json
+        : undefined;
+  } else {
+    if (
+      result?.promptFeedback?.blockReason ||
+      (result?.candidates?.[0]?.finishReason !== undefined &&
+        result.candidates[0].finishReason !== "STOP")
+    )
+      throw unknownOutput();
+    const parts =
+      result &&
+      Array.isArray(result.candidates) &&
+      result.candidates.length === 1 &&
+      result.candidates[0]?.content?.parts;
+    const images = Array.isArray(parts)
+      ? parts.filter(
+          (part: {
+            thought?: boolean;
+            inlineData?: { mimeType?: string; data?: unknown };
+          }) => part?.thought !== true && part?.inlineData,
+        )
+      : [];
+    if (
+      images.length === 1 &&
+      ["image/png", "image/jpeg", "image/webp"].includes(
+        images[0].inlineData?.mimeType,
+      )
+    )
+      data = images[0].inlineData.data;
   }
-  if (!response.ok)
-    throw new ProviderError(
-      response.status >= 500
-        ? "Provider outcome is unknown. Support will review it."
-        : "Image generation was declined or unavailable. No image usage was charged.",
-      response.status >= 500,
-    );
-  let result: { data?: { b64_json?: string }[] };
-  try {
-    // One 1024px PNG has ample headroom within 16 MiB of base64 JSON. Bound
-    // headers and streamed bytes before decoding corrupt upstream responses.
-    const bytes = await boundedBody(
-      new Request("https://provider-output.local", {
-        method: "POST",
-        headers: { "Content-Length": response.headers.get("Content-Length") || "0" },
-        body: response.body,
-        duplex: "half",
-      } as RequestInit),
-      16 * 1024 * 1024,
-    );
-    result = JSON.parse(bytes.toString("utf8"));
-  } catch {
-    throw new ProviderError(
-      "Provider outcome is unknown. Support will review it.",
-      true,
-    );
-  }
-  const data =
-    result && Array.isArray(result.data) ? result.data[0]?.b64_json : undefined;
-  if (typeof data !== "string" || !data)
-    throw new ProviderError(
-      "Provider output could not be confirmed. Support will review this request.",
-      true,
-    );
+  if (
+    typeof data !== "string" ||
+    !data ||
+    data.length > Math.ceil((20 * 1024 * 1024) / 3) * 4 ||
+    data.length % 4 === 1 ||
+    !/^[A-Za-z0-9+/]*={0,2}$/.test(data)
+  )
+    throw unknownOutput();
   const bytes = Buffer.from(data, "base64");
+  if (bytes.toString("base64").replace(/=+$/, "") !== data.replace(/=+$/, ""))
+    throw unknownOutput();
   try {
-    return { bytes: await normalizePhoto(bytes), extension: "png" };
+    return { bytes: await normalizeOutput(bytes), extension: "png" };
   } catch {
     throw new ProviderError(
       "Provider output could not be delivered. Support will review this request.",
       true,
     );
   }
+}
+
+const unknownOutput = () =>
+  new ProviderError(
+    "Provider output could not be confirmed. Support will review this request.",
+    true,
+  );
+
+async function normalizeOutput(bytes: Buffer): Promise<Buffer> {
+  if (bytes.length > 20 * 1024 * 1024) throw unknownOutput();
+  const pipeline = sharp(bytes, {
+    limitInputPixels: 20_000_000,
+    failOn: "error",
+  });
+  const metadata = await pipeline.metadata();
+  if (
+    !["png", "jpeg", "webp"].includes(metadata.format || "") ||
+    (metadata.pages || 1) !== 1 ||
+    (metadata.width ?? 0) > 4096 ||
+    (metadata.height ?? 0) > 4096
+  )
+    throw unknownOutput();
+  const output = await pipeline.rotate().png().toBuffer();
+  if (output.length > 20 * 1024 * 1024) throw unknownOutput();
+  return output;
+}
+
+async function sendProvider(
+  url: string,
+  init: RequestInit,
+  fetcher: typeof fetch,
+): Promise<Response> {
+  let response: Response;
+  try {
+    response = await fetcher(url, {
+      ...init,
+      redirect: "error",
+      signal: AbortSignal.timeout(180_000),
+    });
+  } catch {
+    throw new ProviderError(
+      "Generation outcome is unknown. Support will review it; it will not be retried automatically.",
+      true,
+    );
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new ProviderError(
+      response.status >= 500
+        ? "Provider outcome is unknown. Support will review it."
+        : "Image generation was declined or unavailable. No image usage was charged.",
+      response.status >= 500,
+    );
+  }
+  return response;
+}
+async function readProviderJSON(response: Response, maximum: number) {
+  try {
+    const bytes = await boundedBody(
+      new Request("https://provider-output.local", {
+        method: "POST",
+        headers: {
+          "Content-Length": response.headers.get("Content-Length") || "0",
+        },
+        body: response.body,
+        duplex: "half",
+      } as RequestInit),
+      maximum,
+    );
+    return JSON.parse(bytes.toString("utf8"));
+  } catch {
+    throw unknownOutput();
+  }
+}
+async function requestOpenAI(
+  config: ResolvedImageProviderConfig,
+  prompt: string,
+  references: readonly Buffer[],
+  hasSource: boolean,
+  fetcher: typeof fetch,
+) {
+  const fields = {
+    model: config.model,
+    prompt,
+    n: 1,
+    size: "1024x1024",
+    quality: config.quality,
+    output_format: config.preset === "fast" ? "jpeg" : "png",
+  };
+  if (!references.length)
+    return sendProvider(
+      "https://api.openai.com/v1/images/generations",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${config.apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(fields),
+      },
+      fetcher,
+    );
+  const form = new FormData();
+  for (const [key, value] of Object.entries(fields))
+    form.set(key, String(value));
+  references.forEach((bytes, index) =>
+    form.append(
+      "image[]",
+      new Blob([new Uint8Array(bytes)], { type: "image/png" }),
+      hasSource && index === 0 ? "table.png" : `product-${index}.png`,
+    ),
+  );
+  return sendProvider(
+    "https://api.openai.com/v1/images/edits",
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${config.apiKey}` },
+      body: form,
+    },
+    fetcher,
+  );
+}
+async function requestGemini(
+  config: ResolvedImageProviderConfig,
+  prompt: string,
+  references: readonly Buffer[],
+  fetcher: typeof fetch,
+) {
+  const body = JSON.stringify({
+    contents: [
+      {
+        role: "user",
+        parts: [
+          { text: prompt + " Return exactly one final image." },
+          ...references.map((bytes) => ({
+            inlineData: {
+              mimeType: "image/png",
+              data: bytes.toString("base64"),
+            },
+          })),
+        ],
+      },
+    ],
+    generationConfig: {
+      candidateCount: 1,
+      responseModalities: ["IMAGE"],
+      imageConfig: {
+        aspectRatio: "1:1",
+        imageSize:
+          config.preset === "fast"
+            ? "1K"
+            : config.preset === "balanced"
+              ? "2K"
+              : "4K",
+      },
+      ...(config.model === "gemini-3-pro-image"
+        ? {}
+        : {
+            thinkingConfig: {
+              thinkingLevel: "MINIMAL",
+              includeThoughts: false,
+            },
+          }),
+    },
+  });
+  // Google documents a 20MB total inline request limit, including base64 and
+  // text. Reject it locally, before a billable request, rather than truncate.
+  if (Buffer.byteLength(body, "utf8") >= 20_000_000)
+    throw new ProviderError(
+      "These reference images are too large for this provider. Select fewer products or upload a smaller photo.",
+      false,
+    );
+  return sendProvider(
+    `https://generativelanguage.googleapis.com/v1/models/${encodeURIComponent(config.model)}:generateContent`,
+    {
+      method: "POST",
+      headers: {
+        "x-goog-api-key": config.apiKey,
+        "Content-Type": "application/json",
+      },
+      body,
+    },
+    fetcher,
+  );
 }

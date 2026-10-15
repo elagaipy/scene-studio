@@ -8,12 +8,10 @@ if (process.env.NODE_ENV === "production") {
 }
 const { workerTick, cleanupExpired } =
   await import("../app/services/worker.server");
-const { isDemo, requiredEnv } = await import("../app/services/config.server");
+const { isDemo } = await import("../app/services/config.server");
 const { default: prisma } = await import("../app/db.server");
-if (!isDemo) {
-  requiredEnv("OPENAI_API_KEY");
-  requiredEnv("OPENAI_IMAGE_MODEL");
-}
+// AI keys can be configured in the admin dashboard after startup.
+// Request admission checks configuration before a new job is reserved.
 let stopping = false,
   lastCleanup = 0;
 const heartbeatPath = process.env.WORKER_HEARTBEAT_PATH;

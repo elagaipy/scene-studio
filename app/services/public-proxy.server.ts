@@ -8,6 +8,7 @@ export async function publicProxyBoundary<T>(run: () => Promise<T>) {
     if (error instanceof Response) throw error;
     return data(
       {
+        ...(error instanceof AppError ? { code: error.code } : {}),
         error:
           error instanceof AppError
             ? error.message

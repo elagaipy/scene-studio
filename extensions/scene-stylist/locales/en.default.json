@@ -3,6 +3,20 @@
     "description": "Find your pieces, see them together, and bring your selection home.",
     "noscript": "Please enable JavaScript to use the styling workspace.",
     "powered_by": "Powered by Scene Studio",
-    "load_error": "The styling workspace could not load. Refresh the page to try again."
+    "load_error": "The styling workspace could not load. Refresh the page to try again.",
+    "consent": "I agree to send this photo to {{ store_name }} to create a preview. Preview access expires after 15 minutes, and temporary images are automatically deleted.",
+    "privacy": "Read the privacy policy",
+    "provider_disclosure": "Scene Studio sends your prompt, selected product images and any uploaded photo to {{ provider }} to create the preview. Provider retention follows its own data policy, separately from app storage.",
+    "demo_disclosure": "This sample workspace uses sample images. No photo or prompt is sent to an AI provider.",
+    "provider_changed": "The image provider has changed. Refresh this page, review the updated privacy disclosure, and consent again before sending your photo.",
+    "preview_load_error": "The preview could not load. Try again to retrieve your preview.",
+    "submitting": "Sending your preview request…",
+    "queued": "Your scene is in the queue",
+    "creating": "Creating your scene",
+    "preparing_sample": "Preparing your sample scene",
+    "delivering": "Loading your finished preview…",
+    "label_queued": "Queued",
+    "label_creating": "Creating",
+    "label_delivering": "Delivering"
   }
 }

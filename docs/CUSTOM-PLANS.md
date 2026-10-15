@@ -17,7 +17,7 @@ Allowed values are 1–100,000 images and 1–365 days. The merchant's own image
 - Only successful images consume the allowance. Queued or running images reserve capacity.
 - Complimentary jobs are tagged with their assignment and tracked in a separate usage period. They never create a Shopify usage charge.
 - Free access does not cancel or modify an existing Shopify subscription. Existing subscription fees and earlier billable usage remain separate.
-- The owner pays the underlying OpenAI image generation costs.
+- The owner pays the underlying AI provider image generation costs.
 - Extra usage is disabled for the allowance. Powered by Scene Studio branding remains required.
 - Access expires without automatic renewal. The store then needs a verified Shopify plan or a newly assigned free allowance to generate.
 

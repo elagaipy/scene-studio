@@ -190,6 +190,14 @@ function harness(
   };
   document.append(root);
   const requests: { url: string; options: RequestInit }[] = [];
+  let now = Date.now();
+  let timerId = 0;
+  const timers = new Map<number, { at: number; callback: () => void }>();
+  class Clock extends Date {
+    static now() {
+      return now;
+    }
+  }
   const window: Record<string, unknown> = {};
   const context = vm.createContext({
     window,
@@ -201,9 +209,13 @@ function harness(
     FormData,
     Intl,
     Map,
-    Date,
-    setTimeout,
-    clearTimeout,
+    Date: Clock,
+    setTimeout: (callback: () => void, delay: number) => {
+      const id = ++timerId;
+      timers.set(id, { at: now + delay, callback });
+      return id;
+    },
+    clearTimeout: (id: number) => timers.delete(id),
     getComputedStyle: () => ({
       color: "rgb(20, 20, 20)",
       backgroundColor: "rgb(255, 255, 255)",
@@ -230,16 +242,241 @@ function harness(
   };
   const run = () => vm.runInContext(source, context);
   run();
-  return { root, document, requests, run };
+  const advance = async (ms: number) => {
+    now += ms;
+    for (const [id, timer] of [...timers]) {
+      if (timer.at <= now) {
+        timers.delete(id);
+        timer.callback();
+      }
+    }
+    await settle();
+  };
+  return { root, document, requests, run, advance, timers };
 }
 
-test("Free plans keep the credit even when hide is selected; unpublished URLs stay plain text", async () => {
+async function submitSelection(root: Element) {
+  await settle();
+  root
+    .querySelector(".scene-product")!
+    .querySelector("button")!
+    .dispatch("click");
+  root.querySelector(".scene-controls")!.dispatch("submit");
+  await settle();
+}
+
+test("consent uses the store name as text while processor and privacy disclosure remain separate", async () => {
+  const { root } = harness({ required: true, url: null }, (url) =>
+    url.includes("intent=session")
+      ? Promise.resolve(
+          json({
+            token: "test-token",
+            demo: false,
+            aiProviderLabel: "Google Gemini",
+          }),
+        )
+      : undefined,
+  );
+  root.dataset.storeName = "A & B <img src=x onerror=alert(1)> $&";
+  root.dispatch("scene:appearance");
+  await settle();
+  const consent = root.querySelector("[data-scene-consent-text]")!;
+  assert.equal(
+    consent.textContent,
+    "I agree to send this photo to A & B <img src=x onerror=alert(1)> $& to create a preview. Preview access expires after 15 minutes, and temporary images are automatically deleted.",
+  );
+  assert.equal(consent.children.length, 0);
+  assert.match(
+    root.querySelector("[data-scene-processor]")!.textContent,
+    /to Google Gemini to create/,
+  );
+  assert.equal(
+    root.querySelector(".scene-disclosure")!.querySelector("a")?.attributes
+      .href,
+    "https://scene-studio.online/privacy",
+  );
+  delete root.dataset.storeName;
+  root.dispatch("scene:appearance");
+  assert.match(consent.textContent, /send this photo to this store/);
+});
+
+test("a changed provider clears consent and disables resubmission until the disclosure is refreshed", async () => {
+  const { root, requests, timers } = harness(
+    { required: true, url: null },
+    (url, options) => {
+      if (url.includes("intent=session"))
+        return Promise.resolve(
+          json({
+            token: "test-token",
+            demo: false,
+            aiProviderLabel: "Google Gemini",
+            aiProvider: "gemini",
+            aiConfigVersion: 4,
+          }),
+        );
+      if (options.method === "POST")
+        return Promise.resolve(
+          json(
+            {
+              error: "Provider changed",
+              code: "AI_CONFIGURATION_CHANGED",
+            },
+            409,
+          ),
+        );
+      return undefined;
+    },
+  );
+  await settle();
+  const consent = root
+    .querySelectorAll("input")
+    .find((node) => node.attributes.name === "consent")!;
+  consent.checked = true;
+  await submitSelection(root);
+  const body = requests.find((request) => request.options.method === "POST")!
+    .options.body as FormData;
+  assert.equal(body.get("aiProvider"), "gemini");
+  assert.equal(body.get("aiConfigVersion"), "4");
+  assert.equal(consent.checked, false);
+  assert.equal(root.querySelector("[data-scene-generate]")?.disabled, true);
+  assert.match(
+    root.querySelector(".scene-notice")!.textContent,
+    /Refresh this page/,
+  );
+  assert.equal(root.querySelector(".scene-progress")?.hidden, true);
+  assert.equal(timers.size, 0);
+});
+
+test("preview stages follow queue and worker state, and stay delivering until the image loads", async () => {
+  let status = "queued";
+  const { root, advance, requests, timers } = harness(
+    { required: true, url: null },
+    (url, options) => {
+      if (options.method === "POST")
+        return Promise.resolve(
+          json({ jobId: "fake-job", token: "fake-token" }, 202),
+        );
+      if (url.includes("intent=status"))
+        return Promise.resolve(json({ status }));
+      return undefined;
+    },
+  );
+  await submitSelection(root);
+  const progress = root.querySelector(".scene-progress")!;
+  const preview = root.querySelector(".scene-preview")!;
+  assert.equal(progress.hidden, false);
+  assert.equal(progress.dataset.stage, "queued");
+  assert.equal(
+    root.querySelector(".scene-progress-title")?.attributes["aria-live"],
+    "polite",
+  );
+  await advance(1500);
+  assert.equal(progress.dataset.stage, "queued");
+  status = "running";
+  await advance(1500);
+  assert.equal(progress.dataset.stage, "creating");
+  status = "succeeded";
+  await advance(1500);
+  assert.equal(progress.dataset.stage, "delivering");
+  assert.equal(preview.attributes["aria-busy"], "true");
+  assert.equal(preview.querySelector("img")?.hidden, true);
+  assert.notEqual(
+    root.querySelector(".scene-notice")?.textContent,
+    "Your preview is ready.",
+  );
+  preview.querySelector("img")!.dispatch("load");
+  await settle();
+  assert.equal(preview.querySelector("img")?.hidden, false);
+  assert.equal(progress.hidden, true);
+  assert.equal(preview.attributes["aria-busy"], "false");
+  assert.equal(
+    root.querySelector(".scene-notice")?.textContent,
+    "Your preview is ready.",
+  );
+  assert.equal(root.querySelector("[data-scene-generate]")?.disabled, false);
+  assert.equal(timers.size, 0);
+  const body = requests.find((request) => request.options.method === "POST")!
+    .options.body as FormData;
+  assert.equal(body.get("aiProvider"), "openai");
+  assert.equal(body.get("aiConfigVersion"), "0");
+});
+
+test("failed, expired, timed-out and unloaded previews stop the animation and release timers", async () => {
+  for (const outcome of [
+    "failed",
+    "expired",
+    "image-error",
+    "image-timeout",
+    "unload",
+    "timeout",
+  ] as const) {
+    const { root, document, advance, timers } = harness(
+      { required: true, url: null },
+      (url, options) => {
+        if (options.method === "POST")
+          return Promise.resolve(
+            json({ jobId: "fake-job", token: "fake-token" }, 202),
+          );
+        if (url.includes("intent=status")) {
+          if (outcome === "expired")
+            return Promise.resolve(json({ error: "Preview expired" }, 410));
+          return Promise.resolve(
+            json({
+              status:
+                outcome === "failed"
+                  ? "failed"
+                  : outcome === "timeout"
+                    ? "queued"
+                    : "succeeded",
+            }),
+          );
+        }
+        return undefined;
+      },
+    );
+    await submitSelection(root);
+    await advance(outcome === "timeout" ? 240001 : 1500);
+    if (outcome === "image-error")
+      root
+        .querySelector(".scene-preview")!
+        .querySelector("img")!
+        .dispatch("error");
+    if (outcome === "image-timeout") await advance(30000);
+    if (outcome === "unload") document.dispatch("shopify:section:unload", root);
+    await settle();
+    assert.equal(root.querySelector(".scene-progress")?.hidden, true, outcome);
+    assert.equal(
+      root.querySelector(".scene-preview")?.attributes["aria-busy"],
+      "false",
+      outcome,
+    );
+    assert.equal(
+      root.querySelector(".scene-preview")?.querySelector("img"),
+      null,
+      outcome,
+    );
+    assert.equal(timers.size, 0, outcome);
+    assert.notEqual(
+      root.querySelector(".scene-notice")?.textContent,
+      "Your preview is ready.",
+      outcome,
+    );
+  }
+});
+
+test("Free plans keep the linked credit even when hide is selected and the listing is unpublished", async () => {
   const { root } = harness({ required: true, url: null });
   await settle();
   const credit = root.querySelector("[data-scene-branding]")!;
   assert.equal(credit.hidden, false);
-  assert.equal(credit.textContent, "Powered by Scene Studio");
-  assert.equal(credit.querySelector("a"), null);
+  assert.equal(
+    credit.querySelector("a")?.textContent,
+    "Powered by Scene Studio",
+  );
+  assert.equal(
+    credit.querySelector("a")?.attributes.href,
+    "https://scene-studio.online/",
+  );
 });
 
 test("active paid branding and appearance changes preserve the catalog without refetching", async () => {
@@ -283,7 +520,10 @@ test("invalid branding URLs and session failures cannot create an unsafe or hidd
   for (const { root } of [invalid, failed]) {
     const credit = root.querySelector("[data-scene-branding]")!;
     assert.equal(credit.hidden, false);
-    assert.equal(credit.querySelector("a"), null);
+    assert.equal(
+      credit.querySelector("a")?.attributes.href,
+      "https://scene-studio.online/",
+    );
   }
 });
 

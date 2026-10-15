@@ -143,13 +143,13 @@ export default function Settings() {
         <s-stack direction="block" gap="base">
           <s-paragraph>
             Shoppers may use their own table photo after confirming that they
-            have permission to upload it and allow image processing by OpenAI.
+            have permission to upload it and allow processing by the AI provider identified in the widget.
           </s-paragraph>
           <s-paragraph>
             Preview access expires 15 minutes after the request. Uploaded photos
             are removed after processing, and background cleanup removes expired
             files and prompts. Service outages can delay physical deletion.
-            OpenAI has separate retention rules. Usage totals remain available
+            The selected AI provider has separate retention rules. Usage totals remain available
             without the photo. AI previews may differ from real product
             proportions or colors; shoppers should check product details before
             purchasing.

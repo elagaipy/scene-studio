@@ -43,7 +43,7 @@ const questions = [
   {
     question: "Can shoppers use their own photo?",
     answer:
-      "Yes, a photo is optional. Shoppers must confirm that they have permission to upload it and allow processing by OpenAI. Uploaded photos and generated previews are temporary; see our privacy policy for how files and usage records are handled.",
+      "Yes, a photo is optional. Shoppers must confirm that they have permission to upload it and allow processing by the AI provider identified in the widget. Uploaded photos and generated previews are temporary; see our privacy policy for how files and usage records are handled.",
   },
   {
     question: "How do I control image usage?",

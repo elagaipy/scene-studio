@@ -12,7 +12,11 @@ import { createStorefrontBrandingResolver } from "../services/branding.server";
 import { AppError, reserveGeneration } from "../services/core.server";
 import { previewFailure } from "../services/preview-errors.server";
 import { publicProxyBoundary } from "../services/public-proxy.server";
-import { retentionMinutes, requiredEnv } from "../services/config.server";
+import { retentionMinutes } from "../services/config.server";
+import {
+  getAISettingsSummary,
+  resolveImageProviderConfig,
+} from "../services/ai-provider-settings.server";
 import {
   issueStorefrontToken,
   rateLimit,
@@ -106,9 +110,15 @@ async function loadProxy({ request }: LoaderFunctionArgs) {
     );
   if (intent !== "session")
     throw new Response("Unknown request", { status: 400 });
+  const ai = demo
+    ? { provider: "openai", version: 0 }
+    : await getAISettingsSummary();
   return data(
     {
       token: issueStorefrontToken(shop.id),
+      aiProvider: ai.provider,
+      aiConfigVersion: ai.version,
+      aiProviderLabel: ai.provider === "gemini" ? "Google Gemini" : "OpenAI",
       demo,
       retentionMinutes,
       branding: await resolveStorefrontBranding(
@@ -155,9 +165,26 @@ async function acceptPreview({ request }: ActionFunctionArgs) {
     Math.min(Number(process.env.MAX_IMAGES_PER_SHOP_PER_HOUR) || 100, 1000),
     3600000,
   );
+  const ai = demo
+    ? { provider: "openai", version: 0 }
+    : await resolveImageProviderConfig();
+  const sentProvider = String(form.get("aiProvider") || "");
+  const sentVersion = String(form.get("aiConfigVersion") || "");
+  const submittedPhoto = form.get("photo");
+  const photoProvided =
+    submittedPhoto instanceof File && submittedPhoto.size > 0;
+  if (
+    (photoProvided || sentProvider || sentVersion) &&
+    (sentProvider !== ai.provider ||
+      !/^\d+$/.test(sentVersion) ||
+      Number(sentVersion) !== ai.version)
+  )
+    throw new AppError(
+      "The AI settings changed. Refresh this page, review the photo privacy note, and try again.",
+      "AI_CONFIGURATION_CHANGED",
+      409,
+    );
   if (!demo) {
-    requiredEnv("OPENAI_API_KEY");
-    requiredEnv("OPENAI_IMAGE_MODEL");
     // Complimentary access is checked again atomically when reserving. Shopify access requires a fresh billing snapshot.
     if (!(await getActiveCustomPlanAssignment(shop.id))) {
       await syncSubscription(shop.id, shop.domain);
@@ -208,6 +235,8 @@ async function acceptPreview({ request }: ActionFunctionArgs) {
   try {
     const inputJson = JSON.stringify({
       kind: "shopper",
+      aiProvider: ai.provider,
+      aiConfigVersion: ai.version,
       products,
       tableWidth: width || undefined,
       consent: form.get("consent") === "yes",

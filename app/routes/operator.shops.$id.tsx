@@ -191,7 +191,7 @@ export default function OperatorShop() {
               )}
               <p className="op-plan-window">
                 <strong>
-                  Free to the merchant. OpenAI costs are paid by you.
+                  Free to the merchant. AI provider costs are paid by you.
                 </strong>
                 <br />
                 This does not cancel an existing Shopify subscription. The

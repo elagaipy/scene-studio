@@ -103,6 +103,11 @@ test("production preflight rejects unusable operator hashes and public or relati
     });
   try {
     assert.equal(run().status, 0);
+    assert.equal(
+      run({ OPENAI_API_KEY: "", OPENAI_IMAGE_MODEL: "" }).status,
+      0,
+      "Admin setup remains available before an AI key is configured",
+    );
     assert.equal(run({ APP_DOMAIN: "" }).status, 0);
     assert.match(
       run({ PUBLIC_PUBLISHER_NAME: "" }).stderr,

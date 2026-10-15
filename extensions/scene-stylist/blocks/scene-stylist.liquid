@@ -6,6 +6,21 @@
   data-load-error="{{ 'scene_stylist.load_error' | t | escape }}"
   data-proxy="{{ block.settings.proxy_path | escape }}"
   data-cart-root="{{ routes.root_url | escape }}"
+  data-store-name="{{ shop.name | escape }}"
+  data-consent-template="{{ 'scene_stylist.consent' | t: store_name: '[store name]' | escape }}"
+  data-privacy-label="{{ 'scene_stylist.privacy' | t | escape }}"
+  data-provider-disclosure="{{ 'scene_stylist.provider_disclosure' | t: provider: '[provider]' | escape }}"
+  data-demo-disclosure="{{ 'scene_stylist.demo_disclosure' | t | escape }}"
+  data-provider-changed="{{ 'scene_stylist.provider_changed' | t | escape }}"
+  data-preview-load-error="{{ 'scene_stylist.preview_load_error' | t | escape }}"
+  data-stage-submitting="{{ 'scene_stylist.submitting' | t | escape }}"
+  data-stage-queued="{{ 'scene_stylist.queued' | t | escape }}"
+  data-stage-creating="{{ 'scene_stylist.creating' | t | escape }}"
+  data-stage-demo="{{ 'scene_stylist.preparing_sample' | t | escape }}"
+  data-stage-delivering="{{ 'scene_stylist.delivering' | t | escape }}"
+  data-label-queued="{{ 'scene_stylist.label_queued' | t | escape }}"
+  data-label-creating="{{ 'scene_stylist.label_creating' | t | escape }}"
+  data-label-delivering="{{ 'scene_stylist.label_delivering' | t | escape }}"
   data-heading="{{ block.settings.heading | escape }}"
   data-description="{{ block.settings.description | escape }}"
   data-button-label="{{ block.settings.button_label | escape }}"
@@ -17,7 +32,7 @@
 >
   <h2>{{ block.settings.heading | escape }}</h2>
   <p>{{ block.settings.description | escape }}</p>
-  <p class="scene-branding" data-scene-branding>{{ 'scene_stylist.powered_by' | t | escape }}</p>
+  <p class="scene-branding" data-scene-branding><a href="https://scene-studio.online/" target="_blank" rel="noopener noreferrer">{{ 'scene_stylist.powered_by' | t | escape }}</a></p>
   <noscript>{{ 'scene_stylist.noscript' | t | escape }}</noscript>
 </section>
 
@@ -45,7 +60,7 @@
     {"type":"range","id":"gap","label":"Column spacing","min":12,"max":40,"step":4,"unit":"px","default":24},
     {"type":"range","id":"max_width","label":"Maximum width","min":600,"max":1600,"step":40,"unit":"px","default":1280},
     {"type":"header","content":"Branding"},
-    {"type":"checkbox","id":"hide_branding","label":"Hide Powered by Scene Studio","default":false,"info":"Available with an active paid plan. Free plans and trials always show the credit. The link is enabled after the app's Shopify App Store listing is published."},
+    {"type":"checkbox","id":"hide_branding","label":"Hide Powered by Scene Studio","default":false,"info":"Available with an active paid plan. Free plans and trials always show the credit. Links to Scene Studio until the Shopify App Store listing is published."},
     {"type":"header","content":"Connection"},
     {"type":"text","id":"proxy_path","label":"App proxy path","default":"/apps/scene-studio","info":"Use the path configured for this app under Shopify app proxy settings."}
   ]

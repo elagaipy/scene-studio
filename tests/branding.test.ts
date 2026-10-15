@@ -22,7 +22,7 @@ test("only a verified, current paid plan may hide the storefront credit", () => 
   for (const planKey of ["starter", "growth", "scale"]) {
     assert.deepEqual(storefrontBranding({ ...paidShop, planKey }, now, ""), {
       required: false,
-      url: null,
+      url: "https://scene-studio.online/",
     });
   }
   for (const planKey of [
@@ -235,7 +235,7 @@ test("the credit links only to a configured direct Shopify App Store listing", (
   );
 });
 
-test("missing or unsafe destinations retain the credit without a link", () => {
+test("missing or unsafe listing destinations retain a link to the official app homepage", () => {
   for (const value of [
     undefined,
     "",
@@ -261,7 +261,7 @@ test("missing or unsafe destinations retain the credit without a link", () => {
     assert.equal(appStoreListingUrl(value), null, value);
     assert.deepEqual(
       storefrontBranding({ ...paidShop, planKey: "trial" }, now, value ?? ""),
-      { required: true, url: null },
+      { required: true, url: "https://scene-studio.online/" },
       value,
     );
   }

@@ -220,6 +220,7 @@ export default function Stylist() {
         style={widgetStyle}
         className="scene-stylist"
         data-scene-stylist
+        data-store-name="Demo Home & Living"
         data-proxy="/proxy/style"
         data-runtime-url="/widget-runtime.js"
         data-cart-root="/"
