@@ -283,7 +283,15 @@ export function validateSubscriptionPrices(
 ) {
   const plan = getPlan(planKey);
   const testShop = noChargeTestShop(domain);
-  const items = subscription.items.filter((item) => item.price.active);
+  // activeSubscription.items is the current contract. Price.active only marks
+  // whether a catalog price was replaced; it does not cancel that contract.
+  // https://shopify.dev/docs/api/partner/2026-07/interfaces/Price#field-active
+  const items = subscription.items;
+  if (new Set(items.map((item) => item.handle)).size !== items.length) {
+    throw new BillingConfigurationError(
+      "The Shopify subscription contains duplicate billing items.",
+    );
+  }
   const recurring = items.find((item) => item.handle === recurringHandle);
   if (
     !recurring ||
@@ -348,9 +356,7 @@ export function subscriptionPatch(
       widgetEnabled: false,
     };
   const matches = Object.entries(handles).filter(([, handle]) =>
-    subscription.items.some(
-      (item) => item.handle === handle && item.price.active,
-    ),
+    subscription.items.some((item) => item.handle === handle),
   );
   if (matches.length !== 1 || !Object.hasOwn(PLANS, matches[0][0])) {
     throw new BillingConfigurationError(

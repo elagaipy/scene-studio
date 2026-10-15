@@ -242,6 +242,107 @@ test("verified recurring handle and image tiers grant only the current monthly p
   assert.equal(result.periodEnd?.toISOString(), "2026-10-31T00:00:00.000Z");
 });
 
+test("retired catalog prices remain valid on an exact active production contract", () => {
+  const environment = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
+  try {
+    for (const active of [
+      [false, true],
+      [true, false],
+      [false, false],
+    ]) {
+      const raw = activeResponse();
+      raw.data.activeSubscription.items.forEach((item, index) => {
+        item.price.active = active[index];
+      });
+      const result = subscriptionPatch(
+        decodeActiveSubscription(raw),
+        snapshot,
+        handles,
+        at,
+      );
+      assert.equal(result.planKey, "starter");
+      assert.equal(result.subscriptionStatus, "active");
+      assert.equal(
+        result.periodStart?.getTime(),
+        snapshot.periodStart.getTime(),
+      );
+      assert.equal(result.periodEnd?.getTime(), snapshot.periodEnd.getTime());
+    }
+  } finally {
+    if (environment === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = environment;
+  }
+});
+
+test("retired contract prices still enforce production amounts and reject duplicate items", () => {
+  const environment = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
+  try {
+    const mutations = [
+      (raw: ReturnType<typeof activeResponse>) => {
+        raw.data.activeSubscription.items[0].price.amount = "0.00";
+      },
+      (raw: ReturnType<typeof activeResponse>) => {
+        raw.data.activeSubscription.items[1].price.tiers![1].amountPerUnit =
+          "0.21";
+      },
+      (raw: ReturnType<typeof activeResponse>) => {
+        raw.data.activeSubscription.items[0].price.currency = "EUR";
+      },
+      (raw: ReturnType<typeof activeResponse>) => {
+        raw.data.activeSubscription.items[1].price.tiers![0].upTo = 101;
+      },
+      (raw: ReturnType<typeof activeResponse>) => {
+        raw.data.activeSubscription.items[1].price.tiersMode = "VOLUME";
+      },
+      (raw: ReturnType<typeof activeResponse>) => {
+        raw.data.activeSubscription.billingPeriod = "ANNUAL";
+      },
+      (raw: ReturnType<typeof activeResponse>) => {
+        raw.data.activeSubscription.items[0].handle = "unknown-contract";
+      },
+      ...[0, 1].map((index) => (raw: ReturnType<typeof activeResponse>) => {
+        const duplicate = structuredClone(
+          raw.data.activeSubscription.items[index],
+        );
+        duplicate.price.active = true;
+        raw.data.activeSubscription.items.push(duplicate);
+      }),
+    ];
+    for (const mutate of mutations) {
+      const raw = activeResponse();
+      raw.data.activeSubscription.items.forEach((item) => {
+        item.price.active = false;
+      });
+      mutate(raw);
+      assert.throws(
+        () =>
+          subscriptionPatch(
+            decodeActiveSubscription(raw),
+            snapshot,
+            handles,
+            at,
+          ),
+        BillingConfigurationError,
+      );
+    }
+    const malformed = activeResponse();
+    Reflect.set(
+      malformed.data.activeSubscription.items[0].price,
+      "active",
+      "false",
+    );
+    assert.throws(
+      () => decodeActiveSubscription(malformed),
+      BillingUnavailableError,
+    );
+  } finally {
+    if (environment === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = environment;
+  }
+});
+
 test("scheduled paid and free changes preserve the current paid allowance until Shopify activates them", () => {
   const current = {
     ...snapshot,
