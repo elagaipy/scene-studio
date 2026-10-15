@@ -89,7 +89,7 @@
     };
     const heading = el("h2", "", { "data-scene-heading": "" });
     const description = el("p", "", { "data-scene-description": "" });
-    const credit = el("p", "Powered by Scene Studio", {
+    const credit = el("p", "", {
       class: "scene-branding",
       "data-scene-branding": "",
     });
@@ -348,13 +348,24 @@
         )
           ? branding.url
           : "https://scene-studio.online/";
-      credit.replaceChildren(
-        el("a", creditLabel, {
-          href: creditUrl,
-          target: "_blank",
-          rel: "noopener noreferrer",
+      const creditLink = el("a", "", {
+        href: creditUrl,
+        target: "_blank",
+        rel: "noopener noreferrer",
+        "aria-label": creditLabel,
+        title: creditLabel,
+      });
+      creditLink.append(
+        el("img", "", {
+          src: root.dataset.creditIconUrl || "/brand/scene-studio-icon.png",
+          alt: "",
+          width: "24",
+          height: "24",
+          loading: "lazy",
+          decoding: "async",
         }),
       );
+      credit.replaceChildren(creditLink);
       const storeName = root.dataset.storeName?.trim() || "this store";
       consentText.textContent = (
         root.dataset.consentTemplate ||

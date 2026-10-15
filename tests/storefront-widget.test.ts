@@ -469,10 +469,15 @@ test("Free plans keep the linked credit even when hide is selected and the listi
   await settle();
   const credit = root.querySelector("[data-scene-branding]")!;
   assert.equal(credit.hidden, false);
-  assert.equal(
-    credit.querySelector("a")?.textContent,
-    "Powered by Scene Studio",
-  );
+  const link = credit.querySelector("a")!;
+  assert.equal(link.attributes["aria-label"], "Powered by Scene Studio");
+  assert.equal(link.attributes.title, "Powered by Scene Studio");
+  assert.equal(link.textContent, "");
+  const mark = link.querySelector("img")!;
+  assert.equal(mark.attributes.src, "/brand/scene-studio-icon.png");
+  assert.equal(mark.attributes.alt, "");
+  assert.equal(mark.attributes.width, "24");
+  assert.equal(mark.attributes.height, "24");
   assert.equal(
     credit.querySelector("a")?.attributes.href,
     "https://scene-studio.online/",
@@ -496,7 +501,18 @@ test("active paid branding and appearance changes preserve the catalog without r
   root.dataset.heading = "Build your table";
   root.dataset.description = "Your own description";
   root.dataset.buttonLabel = "See my scene";
+  root.dataset.creditLabel = "Scene Studio credit";
+  root.dataset.creditIconUrl =
+    "https://cdn.shopify.com/fixture/scene-studio-icon.png";
   root.dispatch("scene:appearance");
+  assert.equal(
+    credit.querySelector("a")?.attributes["aria-label"],
+    "Scene Studio credit",
+  );
+  assert.equal(
+    credit.querySelector("img")?.attributes.src,
+    root.dataset.creditIconUrl,
+  );
   assert.equal(credit.hidden, false);
   assert.equal(
     root.querySelector("[data-scene-heading]")?.textContent,

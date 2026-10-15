@@ -33,7 +33,7 @@ Keep **App proxy path** at `/apps/scene-studio` unless the store's actual Shopif
 
 ## Attribution
 
-- The zero-price Free/trial tier requires **Powered by Scene Studio**. Paid entitlement allows the merchant to hide it using the block's branding setting.
+- The zero-price Free/trial tier requires a linked **24×24 Scene Studio icon**, with “Powered by Scene Studio” as its accessible label and tooltip. This follows Shopify's [standard app attribution guidance](https://shopify.dev/docs/apps/launch/shopify-app-store/best-practices#app-name-branding). Paid entitlement allows the merchant to hide it using the block's branding setting. The Liquid fallback, runtime and local preview use the same mark; the theme extension serves its icon from Shopify's CDN.
 - Plan eligibility is checked by the app server; a theme setting cannot grant paid entitlement. Unknown or unverified subscription state keeps the attribution visible.
 - After the App Store listing is published, set `SHOPIFY_APP_STORE_URL` on the app server to the actual HTTPS listing URL on `apps.shopify.com`, then restart the web process. This setting is app-wide, not merchant-editable.
 - Before that URL exists, leave it empty. Attribution remains plain text, avoiding a link to an unpublished listing or another app.

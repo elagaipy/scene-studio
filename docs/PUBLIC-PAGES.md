@@ -17,6 +17,10 @@ If either value is missing or invalid, all three pages return HTTP 503, `Cache-C
 
 Use the hosted `/privacy` URL in the Shopify App Store listing only once it returns 200 with the reviewed notice. Verify the support mailbox by receiving a real test message; the app's public support page does not send messages or create tickets. In-app tickets are stored and answered in the dashboard, with no email notifications currently implemented.
 
+## Approved public contact
+
+On 2026-10-15, the publisher approved `elagaipy@gmail.com` as the temporary public support and Shopify review contact. `support@scene-studio.online` is not yet an active mailbox. Set production `PUBLIC_SUPPORT_EMAIL=elagaipy@gmail.com` and verify the live public pages after deployment; changing this document or `.env.example` alone does not change the hosted configuration.
+
 ## Actual retention and access behavior
 
 - Shopper/merchant previews expire 15 minutes after request creation. Access checks reject expired files. The worker deletes originals after processing and removes expired source/output files, prompt text and product-selection input. An outage can delay this physical deletion. Jobs running beyond expiry are handled by worker completion/stale-job recovery rather than deleted while running.

@@ -233,7 +233,23 @@ export default function Stylist() {
       >
         <h2>Set your scene</h2>
         <p>Loading your styling workspace…</p>
-        <p>Powered by Scene Studio</p>
+        <p className="scene-branding" data-scene-branding>
+          <a
+            href="https://scene-studio.online/"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Powered by Scene Studio"
+            title="Powered by Scene Studio"
+          >
+            <img
+              src="/brand/scene-studio-icon.png"
+              alt=""
+              width="24"
+              height="24"
+              loading="lazy"
+            />
+          </a>
+        </p>
       </div>
     </main>
   );

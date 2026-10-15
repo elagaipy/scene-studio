@@ -25,6 +25,7 @@
   data-description="{{ block.settings.description | escape }}"
   data-button-label="{{ block.settings.button_label | escape }}"
   data-credit-label="{{ 'scene_stylist.powered_by' | t | escape }}"
+  data-credit-icon-url="{{ 'scene-studio-icon.png' | asset_url }}"
   data-layout="{{ block.settings.layout | escape }}"
   data-hide-branding="{{ block.settings.hide_branding }}"
   style="--scene-radius: {{ block.settings.corner_radius }}px; --scene-padding: {{ block.settings.padding }}px; --scene-gap: {{ block.settings.gap }}px; --scene-max-width: {{ block.settings.max_width }}px;{% if block.settings.color_mode == 'custom' %} --scene-background: {{ block.settings.background_color }}; --scene-ink: {{ block.settings.text_color }}; --scene-surface: {{ block.settings.surface_color }}; --scene-accent: {{ block.settings.accent_color }}; --scene-button-text: {{ block.settings.button_text_color }}; --scene-line: {{ block.settings.border_color }};{% endif %}"
@@ -32,7 +33,11 @@
 >
   <h2>{{ block.settings.heading | escape }}</h2>
   <p>{{ block.settings.description | escape }}</p>
-  <p class="scene-branding" data-scene-branding><a href="https://scene-studio.online/" target="_blank" rel="noopener noreferrer">{{ 'scene_stylist.powered_by' | t | escape }}</a></p>
+  <p class="scene-branding" data-scene-branding>
+    <a href="https://scene-studio.online/" target="_blank" rel="noopener noreferrer" aria-label="{{ 'scene_stylist.powered_by' | t | escape }}" title="{{ 'scene_stylist.powered_by' | t | escape }}">
+      <img src="{{ 'scene-studio-icon.png' | asset_url }}" alt="" width="24" height="24" loading="lazy">
+    </a>
+  </p>
   <noscript>{{ 'scene_stylist.noscript' | t | escape }}</noscript>
 </section>
 

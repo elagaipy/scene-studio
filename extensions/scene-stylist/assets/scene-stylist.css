@@ -396,14 +396,31 @@
   grid-template-columns: minmax(0, 1fr);
 }
 .scene-stylist .scene-branding {
-  margin: 24px 0 0;
-  font-size: 12px;
-  text-align: center;
+  width: 24px;
+  height: 24px;
+  margin: 24px auto 0;
+  padding: 0;
+  font-size: 0;
+  line-height: 0;
 }
 .scene-stylist .scene-branding a {
+  display: block;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
   color: inherit;
-  text-decoration: underline;
-  text-underline-offset: 3px;
+}
+.scene-stylist .scene-branding img {
+  display: block;
+  width: 24px;
+  height: 24px;
+  max-width: 24px;
+  margin: 0;
+  border: 0;
+  border-radius: 4px;
+  object-fit: contain;
 }
 @container scene-studio (max-width: 480px) {
   .scene-stylist .scene-products {
