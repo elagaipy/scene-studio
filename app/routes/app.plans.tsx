@@ -151,6 +151,16 @@ export default function Plans() {
             Every successful image counts once. Unused images do not carry over.
             Merchant tests and shopper generations share the same allowance.
           </s-paragraph>
+          {!access.assignment && shop.billingModel === "fixed_extra_cost_v1" ? (
+            <s-paragraph>
+              Plan changes apply to new requests after Shopify confirms the
+              change. Images already used in the same billing period still count
+              toward the new allowance; earlier charges are not repriced.
+              Requests in progress keep their original maximum charge. A new
+              billing period starts a fresh allowance. Shopify may schedule a
+              downgrade for the next period.
+            </s-paragraph>
+          ) : null}
           {access.assignment ? (
             <s-paragraph>
               Free to your store, with no extra usage charges or automatic

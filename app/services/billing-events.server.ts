@@ -6,7 +6,7 @@ export type ImageBillingEvent = {
   eventHandle: string;
   occurredAt: Date;
   idempotencyKey: string;
-  value: number;
+  value: number | string;
 };
 
 export type BillingDelivery =
@@ -63,6 +63,25 @@ function responseFailure(
     return { state: "retry", reason, retryAfterMs: retryDelay(response, now) };
   }
   return { state: "blocked", reason };
+}
+
+/** Decimal dollars for a $1/unit meter, never a JavaScript floating-point amount. */
+function validEventValue(event: ImageBillingEvent): boolean {
+  if (event.eventHandle === "extra_image_cost") {
+    if (
+      typeof event.value !== "string" ||
+      event.value !== event.value.trim() ||
+      !/^(?:0|[1-9]\d{0,5})\.\d{2}$/.test(event.value)
+    )
+      return false;
+    const cents = Number(event.value.replace(".", ""));
+    return Number.isSafeInteger(cents) && cents > 0 && cents <= 10_000_000;
+  }
+  return (
+    typeof event.value === "number" &&
+    Number.isSafeInteger(event.value) &&
+    event.value !== 0
+  );
 }
 
 /** Uses app credentials, not the shop's Admin token or the Partner API token. */
@@ -138,8 +157,7 @@ export function createAppEventsSender(options: SenderOptions): BillingSender {
       event.eventHandle.startsWith("shopify.") ||
       !event.idempotencyKey ||
       event.idempotencyKey.length > 64 ||
-      !Number.isSafeInteger(event.value) ||
-      event.value === 0 ||
+      !validEventValue(event) ||
       !Number.isFinite(event.occurredAt.getTime()) ||
       event.occurredAt.getTime() > now() + 300_000
     ) {
@@ -267,6 +285,10 @@ export async function processBillingOutbox(
   const now = options.now ?? new Date();
   const leaseExpired = new Date(now.getTime() - 5 * 60_000);
   const due = {
+    // Disabled fixed events must not occupy every batch slot and starve legacy delivery.
+    ...(process.env.SHOPIFY_FIXED_USAGE_BILLING_ENABLED === "true"
+      ? {}
+      : { eventHandle: { not: "extra_image_cost" } }),
     OR: [
       { status: "pending", nextAttemptAt: { lte: now } },
       { status: "sending", lockedAt: { lte: leaseExpired } },
@@ -289,6 +311,12 @@ export async function processBillingOutbox(
       clientSecret: process.env.SHOPIFY_API_SECRET || "",
     });
   for (const row of rows) {
+    // Rollout is reversible: retain fixed-meter rows untouched while disabled.
+    if (
+      row.eventHandle === "extra_image_cost" &&
+      process.env.SHOPIFY_FIXED_USAGE_BILLING_ENABLED !== "true"
+    )
+      continue;
     const leaseToken = randomUUID();
     const claimed = await db.billingOutbox.updateMany({
       where: { id: row.id, ...due },
@@ -302,7 +330,12 @@ export async function processBillingOutbox(
     if (!claimed.count) continue;
     const currentShop = await db.shop.findUnique({
       where: { id: row.shopId },
-      select: { subscriptionStatus: true },
+      select: {
+        subscriptionStatus: true,
+        periodStart: true,
+        periodEnd: true,
+        billingModel: true,
+      },
     });
     if (
       !currentShop ||
@@ -327,22 +360,43 @@ export async function processBillingOutbox(
       eventHandle: row.eventHandle,
       occurredAt: row.usageEvent.createdAt,
       idempotencyKey: row.idempotencyKey,
-      value: row.value,
+      value: row.valueDecimal ?? row.value,
       attempts: row.attempts + 1,
     };
     const cycle = row.usageEvent.period;
-    const result =
+    // A persisted cycle can still have a future end after Shopify replaces it.
+    // Check the freshly verified shop cycle, not just the old period's dates.
+    const sameCycle =
+      currentShop.periodStart.getTime() === cycle.start.getTime() &&
+      currentShop.periodEnd.getTime() === cycle.end.getTime();
+    const sameModel = currentShop.billingModel === cycle.billingModel;
+    const validMeter =
+      cycle.billingModel === "fixed_extra_cost_v1"
+        ? row.eventHandle === "extra_image_cost" && row.valueDecimal !== null
+        : cycle.billingModel === "graduated_images" &&
+          row.eventHandle === "image_generated" &&
+          row.valueDecimal === null;
+    let blockedReason: string | null = null;
+    if (
+      !sameCycle ||
       cycle.end <= now ||
       event.occurredAt < cycle.start ||
       event.occurredAt >= cycle.end
-        ? {
-            status: "blocked" as const,
-            acceptedAt: null,
-            nextAttemptAt: now,
-            lastError:
-              "The image event is outside an open billing cycle. Review the billing record; do not change its timestamp.",
-          }
-        : await deliverOutboxEvent(event, sender, options.now ?? new Date());
+    ) {
+      blockedReason =
+        "The image event is outside the current open billing cycle. Review the billing record; do not change its timestamp.";
+    } else if (!sameModel || !validMeter || !validEventValue(event)) {
+      blockedReason =
+        "The immutable image event does not match the current billing model. Review the billing record; do not change its value or event key.";
+    }
+    const result = blockedReason
+      ? {
+          status: "blocked" as const,
+          acceptedAt: null,
+          nextAttemptAt: now,
+          lastError: blockedReason,
+        }
+      : await deliverOutboxEvent(event, sender, options.now ?? new Date());
     const updated = await db.billingOutbox.updateMany({
       where: { id: row.id, status: "sending", leaseToken },
       data: { ...result, lockedAt: null, leaseToken: null },

@@ -219,9 +219,11 @@ export type SubscriptionSnapshot = {
   periodStart: Date;
   periodEnd: Date;
   hasUsage?: boolean;
+  billingModel?: string;
 };
 export type SubscriptionPatch = {
   planKey: string;
+  billingModel?: string;
   subscriptionStatus:
     "active" | "trial" | "cancelled" | "reconciliation_required";
   subscriptionSyncedAt: Date;
@@ -280,7 +282,7 @@ export function validateSubscriptionPrices(
   planKey: string,
   recurringHandle: string,
   domain?: string,
-) {
+): "graduated_images" | "fixed_extra_cost_v1" {
   const plan = getPlan(planKey);
   const testShop = noChargeTestShop(domain);
   // activeSubscription.items is the current contract. Price.active only marks
@@ -308,7 +310,31 @@ export function validateSubscriptionPrices(
       throw new BillingConfigurationError(
         "The free trial plan must not include extra billable items.",
       );
-    return;
+    return process.env.SHOPIFY_FIXED_USAGE_BILLING_ENABLED === "true"
+      ? "fixed_extra_cost_v1"
+      : "graduated_images";
+  }
+  const fixedMeter = items.find((item) => item.handle === "extra_image_cost");
+  if (fixedMeter) {
+    // This separate model is opt-in. Never reinterpret an image-count event as
+    // money, and never accept a recurring FlatRatePrice as a usage meter.
+    if (
+      process.env.SHOPIFY_FIXED_USAGE_BILLING_ENABLED !== "true" ||
+      items.length !== 2 ||
+      fixedMeter.price.__typename !== "TieredPrice" ||
+      fixedMeter.price.currency !== "USD" ||
+      !["GRADUATED", "VOLUME"].includes(fixedMeter.price.tiersMode) ||
+      fixedMeter.price.tiers.length !== 1 ||
+      fixedMeter.price.tiers[0].upTo !== null ||
+      decimalCents(fixedMeter.price.tiers[0].amount) !== 0 ||
+      decimalCents(fixedMeter.price.tiers[0].amountPerUnit) !==
+        (testShop ? 0 : 100)
+    ) {
+      throw new BillingConfigurationError(
+        "The fixed extra-image meter must be enabled and match exactly USD 1 per unit with no base fee or included meter units.",
+      );
+    }
+    return "fixed_extra_cost_v1";
   }
   const meter = items.find((item) => item.handle === "image_generated");
   if (
@@ -339,6 +365,7 @@ export function validateSubscriptionPrices(
       "The Shopify included image allowance or overage price differs from this app's budget configuration.",
     );
   }
+  return "graduated_images";
 }
 
 export function subscriptionPatch(
@@ -364,7 +391,12 @@ export function subscriptionPatch(
     );
   }
   let planKey = matches[0][0];
-  validateSubscriptionPrices(subscription, planKey, matches[0][1], domain);
+  const billingModel = validateSubscriptionPrices(
+    subscription,
+    planKey,
+    matches[0][1],
+    domain,
+  );
   let start: Date, end: Date;
   if (!subscription.currentBillingCycle) {
     end = new Date(subscription.trialEndsAt || "invalid");
@@ -398,14 +430,21 @@ export function subscriptionPatch(
       );
     }
   }
+  const previousModel = current.billingModel ?? "graduated_images";
+  const fixedToFixed =
+    previousModel === "fixed_extra_cost_v1" &&
+    billingModel === "fixed_extra_cost_v1";
   if (
-    current.planKey !== "trial" &&
-    planKey !== current.planKey &&
     current.hasUsage &&
-    start.getTime() === current.periodStart.getTime()
+    start.getTime() === current.periodStart.getTime() &&
+    (previousModel !== billingModel ||
+      (current.planKey !== "trial" &&
+        planKey !== current.planKey &&
+        !fixedToFixed))
   ) {
-    // Retain the previous rate/plan so repeated refreshes cannot clear this hold.
-    // An actual new cycle can adopt the new plan; same-cycle credits need audited reconciliation.
+    // A fixed-to-fixed change preserves each job's quote and completed cost.
+    // Legacy usage or a model migration still needs a genuinely new cycle;
+    // never rewrite or resubmit the old graduated image-count events.
     // The billing status gates generation. Preserve the merchant's widget preference
     // so verified recovery neither disables an enabled widget nor enables a paused one.
     return {
@@ -416,6 +455,7 @@ export function subscriptionPatch(
   }
   return {
     planKey,
+    billingModel,
     subscriptionStatus: planKey === "trial" ? "trial" : "active",
     subscriptionSyncedAt: now,
     periodStart: start,
@@ -567,6 +607,26 @@ async function refreshSubscription(
       });
       if (current.status === "uninstalled")
         throw new BillingConfigurationError("The app is no longer installed.");
+      // The response belongs to the version read before the remote request.
+      // A slower refresh must not replace a newer verified plan or a quota write.
+      if (current.updatedAt.getTime() !== shop.updatedAt.getTime())
+        throw new BillingUnavailableError(
+          "The account changed during verification. Please retry.",
+        );
+      // Serialize plan changes with reservations, completions and operator
+      // pauses. A stale quota read must never be adopted after a worker writes.
+      const locked = await tx.shop.updateMany({
+        where: { id: current.id, updatedAt: shop.updatedAt },
+        data: {
+          updatedAt: new Date(
+            Math.max(Date.now(), current.updatedAt.getTime() + 1),
+          ),
+        },
+      });
+      if (locked.count !== 1)
+        throw new BillingUnavailableError(
+          "The account changed during verification. Please retry.",
+        );
       const period = await tx.usagePeriod.findUnique({
         where: {
           shopId_start: { shopId: current.id, start: current.periodStart },
@@ -613,6 +673,10 @@ async function refreshSubscription(
       const holdTransition =
         data.subscriptionStatus === "reconciliation_required" &&
         current.subscriptionStatus !== "reconciliation_required";
+      const fixedPlanTransition =
+        data.billingModel === "fixed_extra_cost_v1" &&
+        (current.planKey !== updated.planKey ||
+          current.billingModel !== updated.billingModel);
       const heldBillingEvents = review
         ? await tx.billingOutbox.count({
             where: {
@@ -623,30 +687,40 @@ async function refreshSubscription(
           })
         : 0;
       const audit =
-        review || holdTransition || newlyHeldPending || newlyHeldInFlight
+        review ||
+        holdTransition ||
+        fixedPlanTransition ||
+        newlyHeldPending ||
+        newlyHeldInFlight
           ? await tx.auditLog.create({
               data: {
                 shopId: current.id,
                 actor: review?.actor || "shopify-subscription-sync",
                 action: review
                   ? "billing.operator_recheck"
-                  : "billing.plan_change_hold",
+                  : fixedPlanTransition
+                    ? "billing.fixed_plan_changed"
+                    : "billing.plan_change_hold",
                 details: JSON.stringify({
                   reason:
                     review?.reason ||
-                    "Verified Shopify plan changed within a cycle with existing image usage.",
+                    (fixedPlanTransition
+                      ? "Verified fixed-meter plan change; historical charges and reservations retained."
+                      : "Verified Shopify plan changed within a cycle with existing image usage."),
                   outcome: reviewOutcome(updated).outcome,
                   newlyHeldPending,
                   newlyHeldInFlight,
                   heldBillingEvents,
                   before: {
                     planKey: current.planKey,
+                    billingModel: current.billingModel,
                     subscriptionStatus: current.subscriptionStatus,
                     periodStart: current.periodStart,
                     periodEnd: current.periodEnd,
                   },
                   after: {
                     planKey: updated.planKey,
+                    billingModel: updated.billingModel,
                     subscriptionStatus: updated.subscriptionStatus,
                     periodStart: updated.periodStart,
                     periodEnd: updated.periodEnd,
@@ -670,9 +744,14 @@ async function refreshSubscription(
       return { shop: updated, auditId: audit?.id ?? null, heldBillingEvents };
     });
   } catch (error) {
-    // Invalidate cached entitlement rather than permitting the old allowance after failed verification.
+    // Invalidate only the version this refresh checked. A delayed failure must
+    // not clear a newer successful verification or another account update.
     await db.shop.updateMany({
-      where: { id: shop.id, status: { not: "uninstalled" } },
+      where: {
+        id: shop.id,
+        status: { not: "uninstalled" },
+        updatedAt: shop.updatedAt,
+      },
       data: { subscriptionStatus: "unknown", subscriptionSyncedAt: null },
     });
     throw error;

@@ -20,6 +20,7 @@ model Shop {
   shopifyShopId         String?
   status                String                 @default("active")
   planKey               String                 @default("trial")
+  billingModel          String                 @default("graduated_images")
   subscriptionId        String?
   subscriptionStatus    String                 @default("unknown")
   subscriptionSyncedAt  DateTime?
@@ -42,6 +43,7 @@ model Shop {
 
 model UsagePeriod {
   entitlementSource String          @default("shopify")
+  billingModel      String          @default("graduated_images")
   id                String          @id @default(uuid())
   shopId            String
   start             DateTime
@@ -58,28 +60,32 @@ model UsagePeriod {
 }
 
 model GenerationJob {
-  customPlanAssignmentId String?
-  customPlanAssignment   CustomPlanAssignment? @relation(fields: [customPlanAssignmentId], references: [id], onDelete: SetNull)
-  id                     String                @id @default(uuid())
-  shopId                 String
-  idempotencyKey         String
-  periodId               String
-  status                 String                @default("queued")
-  prompt                 String
-  style                  String
-  inputJson              String
-  sourceKey              String?
-  outputKey              String?
-  previewTokenHash       String?
-  expiresAt              DateTime?
-  failure                String?
-  reservedCents          Int                   @default(0)
-  claimedAt              DateTime?
-  createdAt              DateTime              @default(now())
-  updatedAt              DateTime              @updatedAt
-  shop                   Shop                  @relation(fields: [shopId], references: [id], onDelete: Cascade)
-  period                 UsagePeriod           @relation(fields: [periodId], references: [id], onDelete: Cascade)
-  usageEvent             UsageEvent?
+  customPlanAssignmentId  String?
+  customPlanAssignment    CustomPlanAssignment? @relation(fields: [customPlanAssignmentId], references: [id], onDelete: SetNull)
+  id                      String                @id @default(uuid())
+  shopId                  String
+  idempotencyKey          String
+  periodId                String
+  status                  String                @default("queued")
+  prompt                  String
+  style                   String
+  inputJson               String
+  sourceKey               String?
+  outputKey               String?
+  previewTokenHash        String?
+  expiresAt               DateTime?
+  failure                 String?
+  reservedCents           Int                   @default(0)
+  billingModel            String                @default("graduated_images")
+  billingPlanKey          String?
+  includedImagesSnapshot  Int?
+  extraImageCentsSnapshot Int?
+  claimedAt               DateTime?
+  createdAt               DateTime              @default(now())
+  updatedAt               DateTime              @updatedAt
+  shop                    Shop                  @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  period                  UsagePeriod           @relation(fields: [periodId], references: [id], onDelete: Cascade)
+  usageEvent              UsageEvent?
 
   @@unique([shopId, idempotencyKey])
   @@index([status, createdAt])
@@ -112,6 +118,7 @@ model BillingOutbox {
   status         String     @default("pending")
   eventHandle    String     @default("image_generated")
   value          Int        @default(1)
+  valueDecimal   String?
   idempotencyKey String     @unique
   attempts       Int        @default(0)
   nextAttemptAt  DateTime   @default(now())

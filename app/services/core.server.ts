@@ -25,6 +25,54 @@ const ticketInclude = {
   shop: true,
 };
 const styles = new Set(["quiet", "minimal", "celebration", "everyday"]);
+const FIXED_BILLING_MODEL = "fixed_extra_cost_v1";
+const LEGACY_BILLING_MODEL = "graduated_images";
+// Besides bounding provider work, this bounds complimentary outcomes when an
+// extra-image reservation finishes before earlier included reservations.
+const MAX_FIXED_RESERVATIONS = 8;
+
+function billingLedgerError(): never {
+  throw new AppError(
+    "The saved image billing terms require verification before processing can continue.",
+    "BILLING_LEDGER_MISMATCH",
+    409,
+  );
+}
+
+function fixedJobTerms(job: GenerationJob) {
+  const included = job.includedImagesSnapshot;
+  const rate = job.extraImageCentsSnapshot;
+  if (
+    job.billingModel !== FIXED_BILLING_MODEL ||
+    !job.billingPlanKey ||
+    included === null ||
+    rate === null ||
+    !Number.isSafeInteger(included) ||
+    included < 0 ||
+    !Number.isSafeInteger(rate) ||
+    rate < 0 ||
+    !Number.isSafeInteger(job.reservedCents) ||
+    job.reservedCents < 0 ||
+    job.reservedCents > rate
+  )
+    billingLedgerError();
+  return { included, rate };
+}
+
+function releaseFixedReservation(estimatedCents: number, job: GenerationJob) {
+  fixedJobTerms(job);
+  return subtractReservation(estimatedCents, job.reservedCents);
+}
+
+function subtractReservation(estimatedCents: number, reservedCents: number) {
+  if (
+    !Number.isSafeInteger(reservedCents) ||
+    reservedCents < 0 ||
+    estimatedCents < reservedCents
+  )
+    billingLedgerError();
+  return estimatedCents - reservedCents;
+}
 
 // Transactions and compare-and-swap updates protect quotas across requests and
 // workers. Retry only database contention, never an image-provider operation.
@@ -148,6 +196,12 @@ export async function getMerchantDashboard(shopId: string) {
   const plan = assignment
     ? customPlanDisplay(assignment)
     : getPlan(shop.planKey);
+  const extraImages =
+    period?.billingModel === FIXED_BILLING_MODEL
+      ? await db.usageEvent.count({
+          where: { shopId, periodId: period.id, estimatedCents: { gt: 0 } },
+        })
+      : Math.max(0, (period?.succeeded ?? 0) - plan.includedImages);
   const usage = {
     generated: period?.succeeded ?? 0,
     reserved: period?.reserved ?? 0,
@@ -162,6 +216,7 @@ export async function getMerchantDashboard(shopId: string) {
     ),
     estimatedCents: period?.estimatedCents ?? 0,
     budgetCents: shop.budgetCents,
+    extraImages,
   };
   return {
     shop,
@@ -350,6 +405,16 @@ export async function reserveGeneration(
       orderBy: { createdAt: "desc" },
     });
     if (
+      !assignment &&
+      shop.billingModel === FIXED_BILLING_MODEL &&
+      process.env.SHOPIFY_FIXED_USAGE_BILLING_ENABLED !== "true"
+    )
+      throw new AppError(
+        "Your subscription must be verified before generating images. Refresh your plan and try again.",
+        "SUBSCRIPTION_UNVERIFIED",
+        403,
+      );
+    if (
       !demo() &&
       (!shop.shopifyShopId ||
         (!assignment &&
@@ -390,6 +455,12 @@ export async function reserveGeneration(
       ? customPlanDisplay(assignment)
       : getPlan(shop.planKey);
     const entitlementSource = assignment ? "complimentary" : "shopify";
+    // Complimentary assignments stay isolated even when the Shopify contract
+    // uses fixed-cost accounting. They never create Shopify billing events.
+    const billingModel = assignment ? LEGACY_BILLING_MODEL : shop.billingModel;
+    if (![LEGACY_BILLING_MODEL, FIXED_BILLING_MODEL].includes(billingModel))
+      billingLedgerError();
+    const fixed = billingModel === FIXED_BILLING_MODEL;
     const existingPeriod = await tx.usagePeriod.findUnique({
       where: { shopId_start: { shopId, start: periodStart } },
     });
@@ -402,11 +473,34 @@ export async function reserveGeneration(
         "ENTITLEMENT_CONFLICT",
         409,
       );
+    if (existingPeriod && existingPeriod.billingModel !== billingModel) {
+      // An empty period can adopt its newly verified contract. Never convert a
+      // historical image-count ledger or a live reservation into dollar units.
+      if (
+        existingPeriod.succeeded !== 0 ||
+        existingPeriod.reserved !== 0 ||
+        existingPeriod.estimatedCents !== 0 ||
+        (await tx.usageEvent.count({ where: { periodId: existingPeriod.id } }))
+      )
+        billingLedgerError();
+    }
     const period = await tx.usagePeriod.upsert({
       where: { shopId_start: { shopId, start: periodStart } },
-      create: { shopId, start: periodStart, end: periodEnd, entitlementSource },
-      update: { end: periodEnd },
+      create: {
+        shopId,
+        start: periodStart,
+        end: periodEnd,
+        entitlementSource,
+        billingModel,
+      },
+      update: { end: periodEnd, billingModel },
     });
+    if (fixed && period.reserved >= MAX_FIXED_RESERVATIONS)
+      throw new AppError(
+        "Your store already has eight images queued or processing. Please wait for an image to finish and try again.",
+        "GENERATION_BUSY",
+        429,
+      );
     const total = period.succeeded + period.reserved;
     if (total >= shop.imageLimit)
       throw new AppError(
@@ -426,7 +520,16 @@ export async function reserveGeneration(
         403,
       );
     }
-    const estimatedCents = assignment ? 0 : estimate(total + 1, plan.key);
+    const reservedCents = fixed
+      ? total >= plan.includedImages
+        ? plan.extraImageCents
+        : 0
+      : 0;
+    const estimatedCents = assignment
+      ? 0
+      : fixed
+        ? period.estimatedCents + reservedCents
+        : estimate(total + 1, plan.key);
     if (estimatedCents > shop.budgetCents)
       throw new AppError(
         "Your extra-image budget has been reached.",
@@ -438,6 +541,7 @@ export async function reserveGeneration(
         id: period.id,
         succeeded: period.succeeded,
         reserved: period.reserved,
+        estimatedCents: period.estimatedCents,
       },
       data: { reserved: { increment: 1 }, estimatedCents },
     });
@@ -454,7 +558,17 @@ export async function reserveGeneration(
         sourceKey: input.sourceKey,
         previewTokenHash: input.previewTokenHash,
         expiresAt: input.expiresAt,
-        reservedCents: estimatedCents - period.estimatedCents,
+        reservedCents: fixed
+          ? reservedCents
+          : estimatedCents - period.estimatedCents,
+        billingModel,
+        ...(fixed
+          ? {
+              billingPlanKey: plan.key,
+              includedImagesSnapshot: plan.includedImages,
+              extraImageCentsSnapshot: plan.extraImageCents,
+            }
+          : {}),
       },
     });
   });
@@ -473,6 +587,10 @@ export async function claimGeneration(): Promise<GenerationJob | null> {
       assignmentId: string | null,
     ): Prisma.ShopWhereInput => ({
       ...baseShop(),
+      ...(!assignmentId &&
+      process.env.SHOPIFY_FIXED_USAGE_BILLING_ENABLED !== "true"
+        ? { billingModel: { not: FIXED_BILLING_MODEL } }
+        : {}),
       ...(assignmentId
         ? {
             customPlanAssignments: {
@@ -540,6 +658,25 @@ export async function claimGeneration(): Promise<GenerationJob | null> {
       },
     });
     if (shopLock.count !== 1) return null;
+    const period = await tx.usagePeriod.findUniqueOrThrow({
+      where: { id: job.periodId },
+    });
+    if (period.billingModel !== job.billingModel) billingLedgerError();
+    if (job.billingModel === FIXED_BILLING_MODEL) fixedJobTerms(job);
+    if (
+      !job.customPlanAssignmentId &&
+      (period.start.getTime() !== shop.periodStart.getTime() ||
+        period.end.getTime() !== shop.periodEnd.getTime() ||
+        job.billingModel !== shop.billingModel)
+    ) {
+      await release(
+        tx,
+        job,
+        "The Shopify billing cycle or model changed before processing; no image was generated.",
+        { status: "queued" },
+      );
+      return null;
+    }
     const claimedAt = new Date();
     const changed = await tx.generationJob.updateMany({
       where: {
@@ -593,6 +730,7 @@ async function release(
   const period = await tx.usagePeriod.findUniqueOrThrow({
     where: { id: job.periodId },
   });
+  if (period.billingModel !== job.billingModel) billingLedgerError();
   const shop = await tx.shop.findUniqueOrThrow({ where: { id: job.shopId } });
   const reserved = Math.max(0, period.reserved - 1);
   const periodChanged = await tx.usagePeriod.updateMany({
@@ -600,6 +738,7 @@ async function release(
       id: period.id,
       succeeded: period.succeeded,
       reserved: period.reserved,
+      estimatedCents: period.estimatedCents,
     },
     data: {
       reserved,
@@ -607,7 +746,13 @@ async function release(
         period.entitlementSource === "complimentary" ||
         job.customPlanAssignmentId
           ? 0
-          : estimate(period.succeeded + reserved, shop.planKey),
+          : job.billingModel === FIXED_BILLING_MODEL
+            ? releaseFixedReservation(period.estimatedCents, job)
+            : period.start.getTime() !== shop.periodStart.getTime() ||
+                period.end.getTime() !== shop.periodEnd.getTime() ||
+                job.billingModel !== shop.billingModel
+              ? subtractReservation(period.estimatedCents, job.reservedCents)
+              : estimate(period.succeeded + reserved, shop.planKey),
     },
   });
   if (periodChanged.count !== 1) contention();
@@ -631,6 +776,20 @@ export async function completeGeneration(jobId: string, outputKey: string) {
         : null,
     ]);
     const complimentary = period.entitlementSource === "complimentary";
+    if (period.billingModel !== job.billingModel) billingLedgerError();
+    const fixed = job.billingModel === FIXED_BILLING_MODEL;
+    const frozen = fixed ? fixedJobTerms(job) : null;
+    if (
+      !complimentary &&
+      fixed &&
+      (shop.billingModel !== FIXED_BILLING_MODEL ||
+        process.env.SHOPIFY_FIXED_USAGE_BILLING_ENABLED !== "true")
+    )
+      return release(
+        tx,
+        job,
+        "The billing model changed before delivery; output was not counted.",
+      );
     if (
       complimentary !== Boolean(job.customPlanAssignmentId) ||
       (complimentary &&
@@ -674,7 +833,9 @@ export async function completeGeneration(jobId: string, outputKey: string) {
     }
     if (
       period.end <= new Date() ||
-      (!complimentary && period.start.getTime() !== shop.periodStart.getTime())
+      (!complimentary &&
+        (period.start.getTime() !== shop.periodStart.getTime() ||
+          period.end.getTime() !== shop.periodEnd.getTime()))
     ) {
       return release(
         tx,
@@ -721,19 +882,36 @@ export async function completeGeneration(jobId: string, outputKey: string) {
     if (changed.count !== 1)
       return tx.generationJob.findUniqueOrThrow({ where: { id: job.id } });
     const plan = getPlan(shop.planKey);
+    // A job can cost less than its reservation, never more. This gives a
+    // merchant the benefit of an included image when earlier jobs fail or
+    // finish out of order; it never reprices a previous successful image.
+    const actualCents =
+      complimentary || (fixed && shop.subscriptionStatus !== "active")
+        ? 0
+        : frozen
+          ? Math.min(
+              job.reservedCents,
+              period.succeeded >= frozen.included ? frozen.rate : 0,
+            )
+          : period.succeeded >= plan.includedImages
+            ? plan.extraImageCents
+            : 0;
     const reserved = Math.max(0, period.reserved - 1);
     const periodChanged = await tx.usagePeriod.updateMany({
       where: {
         id: period.id,
         succeeded: period.succeeded,
         reserved: period.reserved,
+        estimatedCents: period.estimatedCents,
       },
       data: {
         succeeded: { increment: 1 },
         reserved,
         estimatedCents: complimentary
           ? 0
-          : estimate(period.succeeded + 1 + reserved, plan.key),
+          : fixed
+            ? releaseFixedReservation(period.estimatedCents, job) + actualCents
+            : estimate(period.succeeded + 1 + reserved, plan.key),
       },
     });
     if (periodChanged.count !== 1) contention();
@@ -743,24 +921,24 @@ export async function completeGeneration(jobId: string, outputKey: string) {
         shopId: job.shopId,
         periodId: period.id,
         images: 1,
-        estimatedCents:
-          !complimentary && period.succeeded >= plan.includedImages
-            ? plan.extraImageCents
-            : 0,
+        estimatedCents: actualCents,
       },
     });
     if (
       !complimentary &&
-      plan.key !== "trial" &&
+      (fixed ? actualCents > 0 : plan.key !== "trial") &&
       shop.subscriptionStatus === "active"
     ) {
       await tx.billingOutbox.create({
         data: {
           shopId: shop.id,
           usageEventId: event.id,
-          idempotencyKey: `image:${job.id}`,
-          eventHandle: "image_generated",
-          value: 1,
+          idempotencyKey: fixed ? `extra:${job.id}` : `image:${job.id}`,
+          eventHandle: fixed ? "extra_image_cost" : "image_generated",
+          value: fixed ? 0 : 1,
+          valueDecimal: fixed
+            ? `${Math.floor(actualCents / 100)}.${String(actualCents % 100).padStart(2, "0")}`
+            : null,
         },
       });
     }
@@ -821,6 +999,15 @@ export async function updateControls(shopId: string, controls: ShopControls) {
   return transaction(async (tx) => {
     const shop = await tx.shop.findUnique({ where: { id: shopId } });
     if (!shop) throw new AppError("Store not found.", "NOT_FOUND", 404);
+    // Serialize budget changes with reservations and subscription refreshes.
+    // Read the usage ledger only after winning the same shop-row lock.
+    const locked = await tx.shop.updateMany({
+      where: { id: shop.id, updatedAt: shop.updatedAt },
+      data: {
+        updatedAt: new Date(Math.max(Date.now(), shop.updatedAt.getTime() + 1)),
+      },
+    });
+    if (locked.count !== 1) contention();
     const period = await tx.usagePeriod.findUnique({
       where: { shopId_start: { shopId, start: shop.periodStart } },
     });

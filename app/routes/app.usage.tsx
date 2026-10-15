@@ -116,11 +116,13 @@ export default function Usage() {
           />
           <Metric
             title="Extra images"
-            value={count(Math.max(0, usage.generated - usage.included))}
+            value={count(usage.extraImages)}
             detail={
               access.assignment
                 ? "No extra images on this allowance"
-                : `${money(plan.extraImageCents)} per extra image`
+                : shop.billingModel === "fixed_extra_cost_v1"
+                  ? "Successful images with a recorded extra charge"
+                  : `${money(plan.extraImageCents)} per extra image`
             }
           />
           <Metric
@@ -185,7 +187,7 @@ export default function Usage() {
             max={10000}
             step={0.01}
             inputMode="decimal"
-            details="Generation stops before an additional image would exceed this budget. Shopify's approved billing cap can apply a lower limit."
+            details="Scene Studio stops new generation before the total completed and reserved extra-image cost would exceed this budget."
             error={result?.errors?.budget}
             onInput={(event) => setBudget(fieldValue(event))}
             required
@@ -219,8 +221,10 @@ export default function Usage() {
             and charges.
           </s-paragraph>
           <s-paragraph>
-            Extra usage is an estimate until Shopify accepts the usage charge.
-            Monthly plan fees appear separately on your Shopify bill.
+            Extra usage includes completed images and the maximum cost reserved
+            for images in progress. Shopify confirms final billed charges;
+            receiving a usage event does not mean it has been billed. Monthly
+            plan fees appear separately on your Shopify bill.
           </s-paragraph>
           <s-link href="/app/support">Ask about your usage</s-link>
         </s-stack>
