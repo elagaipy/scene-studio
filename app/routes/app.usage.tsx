@@ -77,7 +77,8 @@ export async function action({ request }: ActionFunctionArgs) {
   }
 }
 export default function Usage() {
-  const { shop, period, usage, plan, demo } = useLoaderData<typeof loader>();
+  const { shop, period, usage, plan, demo, access } =
+    useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const [imageLimit, setImageLimit] = useState(String(shop.imageLimit));
   const [budget, setBudget] = useState((shop.budgetCents / 100).toFixed(2));
@@ -88,7 +89,11 @@ export default function Usage() {
         Compare plans
       </s-button>
       <DemoBanner demo={demo} />
-      <SubscriptionBanner demo={demo} status={shop.subscriptionStatus} />
+      <SubscriptionBanner
+        demo={demo}
+        status={shop.subscriptionStatus}
+        complimentary={access.assignment}
+      />
       <Notice
         error={result?.error}
         success={result?.success}
@@ -112,12 +117,20 @@ export default function Usage() {
           <Metric
             title="Extra images"
             value={count(Math.max(0, usage.generated - usage.included))}
-            detail={`${money(plan.extraImageCents)} per extra image`}
+            detail={
+              access.assignment
+                ? "No extra images on this allowance"
+                : `${money(plan.extraImageCents)} per extra image`
+            }
           />
           <Metric
             title="Estimated extra usage"
             value={money(usage.estimatedCents)}
-            detail={`${money(shop.budgetCents)} extra usage budget`}
+            detail={
+              access.assignment
+                ? "Free custom allowance — no usage charges"
+                : `${money(shop.budgetCents)} extra usage budget`
+            }
           />
         </Metrics>
       </s-section>
@@ -140,7 +153,11 @@ export default function Usage() {
           <input type="hidden" name="overageEnabled" value={String(overage)} />
           <s-number-field
             id="image-limit"
-            label="Maximum images per billing period"
+            label={
+              access.assignment
+                ? "Maximum images per allowance period"
+                : "Maximum images per billing period"
+            }
             value={imageLimit}
             min={0}
             max={1000000}
@@ -150,7 +167,15 @@ export default function Usage() {
             onInput={(event) => setImageLimit(fieldValue(event))}
             required
           />
+          {access.assignment ? (
+            <s-paragraph>
+              Extra usage is unavailable during this free allowance. Your
+              existing Shopify budget settings are preserved and apply again
+              after the allowance ends.
+            </s-paragraph>
+          ) : null}
           <s-number-field
+            disabled={Boolean(access.assignment)}
             id="usage-budget"
             label="Extra usage budget"
             value={budget}
@@ -166,6 +191,7 @@ export default function Usage() {
             required
           />
           <s-checkbox
+            disabled={Boolean(access.assignment)}
             id="allow-overage"
             label="Allow extra images after the included allowance"
             {...(overage ? { checked: true } : {})}

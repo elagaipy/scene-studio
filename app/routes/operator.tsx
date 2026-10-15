@@ -51,6 +51,12 @@ export default function OperatorLayout() {
         (pathname === "/operator" && hash === "#merchants"),
     },
     {
+      label: "Custom plans",
+      to: "/operator/plans",
+      icon: "wallet",
+      active: pathname.startsWith("/operator/plans"),
+    },
+    {
       label: "Image usage",
       to: "/operator#image-usage",
       icon: "images",

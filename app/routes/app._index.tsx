@@ -25,7 +25,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export default function Overview() {
-  const { shop, period, plan, usage, jobs, stats, demo } =
+  const { shop, period, plan, usage, jobs, stats, demo, access } =
     useLoaderData<typeof loader>();
   return (
     <s-page heading="Overview" inlineSize="large">
@@ -36,7 +36,11 @@ export default function Overview() {
         Widget settings
       </s-button>
       <DemoBanner demo={demo} />
-      <SubscriptionBanner demo={demo} status={shop.subscriptionStatus} />
+      <SubscriptionBanner
+        demo={demo}
+        status={shop.subscriptionStatus}
+        complimentary={access.assignment}
+      />
       <s-section>
         <s-stack direction="block" gap="base">
           <s-heading>{shop.name || shop.domain}</s-heading>
@@ -57,7 +61,11 @@ export default function Overview() {
           <Metric
             title="Images generated"
             value={count(usage.generated)}
-            detail="Successful images this billing period"
+            detail={
+              access.assignment
+                ? "Successful images in this allowance period"
+                : "Successful images this billing period"
+            }
           />
           <Metric
             title="Included remaining"
@@ -78,7 +86,13 @@ export default function Overview() {
           />
         </Metrics>
       </s-section>
-      <s-section heading="Current billing period">
+      <s-section
+        heading={
+          access.assignment
+            ? "Current allowance period"
+            : "Current billing period"
+        }
+      >
         <s-stack direction="block" gap="base">
           <s-paragraph color="subdued">
             {date(period.start)} – {date(period.end)} · USD

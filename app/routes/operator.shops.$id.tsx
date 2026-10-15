@@ -1,25 +1,12 @@
+import { useEffect, useRef, useState } from "react";
 import {
-  data,
   Form,
   Link,
   useActionData,
   useLoaderData,
   useNavigation,
+  type ShouldRevalidateFunction,
 } from "react-router";
-import type {
-  ActionFunctionArgs,
-  LoaderFunctionArgs,
-  ShouldRevalidateFunction,
-} from "react-router";
-import prisma from "../db.server";
-import { requireOperator } from "../services/access.server";
-import { assertSameOrigin } from "../services/security.server";
-import { recheckSubscriptionForOperator } from "../services/billing.server";
-import {
-  AppError,
-  getMerchantDashboard,
-  setShopStatus,
-} from "../services/core.server";
 import {
   count,
   date,
@@ -29,6 +16,23 @@ import {
   OperatorNotice,
   OperatorSubmit,
 } from "../components/dashboard-ui";
+import { loader, action } from "../services/operator-shop-page.server";
+import { getPlan } from "../domain/plans";
+import planStyles from "../styles/operator-plans.css?url";
+export { loader, action };
+export const meta = () => [{ title: "Merchant account · Scene Studio Admin" }];
+export const links = () => [{ rel: "stylesheet", href: planStyles }];
+// A held or failed verification can change entitlement and write an audit even
+// with a 409/503 action response. Allowance conflicts also need fresh state.
+export const shouldRevalidate: ShouldRevalidateFunction = ({
+  formData,
+  defaultShouldRevalidate,
+}) =>
+  ["subscriptionRecheck", "customPlanActivate", "customPlanRevoke"].includes(
+    String(formData?.get("intent") || ""),
+  )
+    ? true
+    : defaultShouldRevalidate;
 
 function auditReason(details: string): string | null {
   try {
@@ -40,163 +44,26 @@ function auditReason(details: string): string | null {
       typeof value.reason === "string"
     )
       return value.reason;
+    if (
+      value &&
+      typeof value === "object" &&
+      "request" in value &&
+      value.request &&
+      typeof value.request === "object" &&
+      "reason" in value.request &&
+      typeof value.request.reason === "string"
+    )
+      return value.request.reason;
   } catch {
     /* Older audit entries can contain plain text. */
   }
   return null;
 }
 
-// A held or failed verification can change entitlement and write an audit even
-// with a 409/503 action response; refresh these account details in that case.
-export const shouldRevalidate: ShouldRevalidateFunction = ({
-  formData,
-  defaultShouldRevalidate,
-}) =>
-  formData?.get("intent") === "subscriptionRecheck"
-    ? true
-    : defaultShouldRevalidate;
-
-export async function loader({ request, params }: LoaderFunctionArgs) {
-  const { demo } = await requireOperator(request);
-  const id = params.id || "";
-  const exists = await prisma.shop.findUnique({
-    where: { id },
-    select: { id: true },
-  });
-  if (!exists) throw new Response("Store not found", { status: 404 });
-  const [dashboard, total, audit] = await Promise.all([
-    getMerchantDashboard(id),
-    prisma.usagePeriod.aggregate({
-      where: { shopId: id },
-      _sum: { succeeded: true, estimatedCents: true },
-    }),
-    prisma.auditLog.findMany({
-      where: { shopId: id },
-      orderBy: { createdAt: "desc" },
-      take: 10,
-    }),
-  ]);
-  return {
-    ...dashboard,
-    totalGenerated: total._sum.succeeded || 0,
-    totalEstimatedCents: total._sum.estimatedCents || 0,
-    audit,
-    demo,
-  };
-}
-export async function action({ request, params }: ActionFunctionArgs) {
-  assertSameOrigin(request);
-  const { actor, demo } = await requireOperator(request);
-  const form = await request.formData(),
-    status = String(form.get("status") || ""),
-    intent = String(form.get("intent") || "accessStatus");
-  if (intent === "subscriptionRecheck") {
-    const reason = String(form.get("reason") || "").trim();
-    if (demo)
-      return data(
-        {
-          error:
-            "Live Shopify subscription rechecks are unavailable in this local preview.",
-          success: undefined,
-          reasonError: undefined,
-          reason,
-        },
-        { status: 403 },
-      );
-    if (reason.length < 10 || reason.length > 500)
-      return data(
-        {
-          error: "Enter an audit reason before re-checking this subscription.",
-          reasonError:
-            "Use 10 to 500 characters to explain why a re-check is needed.",
-          reason,
-          success: undefined,
-        },
-        { status: 400 },
-      );
-    try {
-      const result = await recheckSubscriptionForOperator(
-        params.id || "",
-        actor,
-        reason,
-      );
-      if (result.outcome !== "verified")
-        return data(
-          {
-            error: result.message,
-            success: undefined,
-            reasonError: undefined,
-            reason,
-          },
-          { status: 409 },
-        );
-      return {
-        success: result.message,
-        error: undefined,
-        reasonError: undefined,
-        reason,
-      };
-    } catch {
-      return data(
-        {
-          error:
-            "We could not verify the subscription in Shopify. Review the account audit log and billing configuration before trying again.",
-          success: undefined,
-          reasonError: undefined,
-          reason,
-        },
-        { status: 503 },
-      );
-    }
-  }
-  if (intent !== "accessStatus")
-    return data(
-      {
-        error: "Choose a supported account action.",
-        success: undefined,
-        reasonError: undefined,
-        reason: "",
-      },
-      { status: 400 },
-    );
-  if (!["active", "paused"].includes(status))
-    return data(
-      {
-        error: "Choose active or paused access.",
-        success: undefined,
-        reasonError: undefined,
-        reason: "",
-      },
-      { status: 400 },
-    );
-  try {
-    await setShopStatus(params.id || "", status, actor);
-    return {
-      success: `Store access is now ${status}. This does not change or cancel the Shopify subscription.`,
-      error: undefined,
-      reasonError: undefined,
-      reason: "",
-    };
-  } catch (error) {
-    return data(
-      {
-        error:
-          error instanceof AppError
-            ? error.message
-            : "Store access could not be updated. Try again.",
-        success: undefined,
-        reasonError: undefined,
-        reason: "",
-      },
-      { status: error instanceof AppError ? error.status : 500 },
-    );
-  }
-}
 export default function OperatorShop() {
   const {
     shop,
     plan,
-    period,
     usage,
     tickets,
     jobs,
@@ -204,10 +71,25 @@ export default function OperatorShop() {
     totalEstimatedCents,
     audit,
     demo,
+    customPlans,
+    allowanceRequestKey,
+    revokeRequestKey,
   } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const navigation = useNavigation();
-  const submitting = navigation.state === "submitting";
+  const submitting = navigation.state !== "idle";
+  const notice = useRef<HTMLDivElement>(null);
+  const [selectedPlanId, setSelectedPlanId] = useState("");
+  const selectedPlan = customPlans.plans.find(
+    (item) => item.id === selectedPlanId,
+  );
+  const allowanceResult =
+    result && "allowanceIntent" in result ? result : undefined;
+  const activeAllowance = customPlans.activeAssignment;
+  const allowanceWindow = customPlans.window;
+  useEffect(() => {
+    if (result?.error) notice.current?.focus();
+  }, [result]);
   return (
     <>
       <Link className="op-breadcrumb" to="/operator">
@@ -223,7 +105,9 @@ export default function OperatorShop() {
           {label(shop.status)}
         </span>
       </div>
-      <OperatorNotice error={result?.error} success={result?.success} />
+      <div ref={notice} tabIndex={-1} className="op-plan-notice">
+        <OperatorNotice error={result?.error} success={result?.success} />
+      </div>
       <div className="op-metrics">
         <div className="op-metric">
           <p>Images this period</p>
@@ -248,6 +132,362 @@ export default function OperatorShop() {
       </div>
       <div className="op-two-cols">
         <div>
+          <section
+            className="op-card"
+            aria-labelledby="custom-allowance-heading"
+          >
+            <div className="op-card-head">
+              <div>
+                <h2 id="custom-allowance-heading">Custom image allowance</h2>
+                <p className="op-subtitle">
+                  A free allowance you manage for this merchant.
+                </p>
+              </div>
+              <Link to="/operator/plans">Manage plans</Link>
+            </div>
+            <div className="op-card-body">
+              {activeAllowance ? (
+                <div className="op-plan-current">
+                  <div className="op-plan-current-head">
+                    <h3>{activeAllowance.name}</h3>
+                    <span className="op-pill op-pill-active">
+                      Active · Free
+                    </span>
+                  </div>
+                  <dl className="op-plan-facts">
+                    <div>
+                      <dt>Image allowance</dt>
+                      <dd>{count(activeAllowance.includedImages)}</dd>
+                    </div>
+                    <div>
+                      <dt>Remaining in this allowance</dt>
+                      <dd>
+                        {count(
+                          Math.max(
+                            0,
+                            activeAllowance.includedImages -
+                              (allowanceWindow?.generated || 0) -
+                              (allowanceWindow?.reserved || 0),
+                          ),
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+                  <p>
+                    Expires {dateTime(activeAllowance.endsAt)}. No automatic
+                    renewal.
+                  </p>
+                  <p>
+                    {count(allowanceWindow?.generated || 0)} generated ·{" "}
+                    {count(allowanceWindow?.reserved || 0)} reserved in this
+                    allowance window.
+                  </p>
+                </div>
+              ) : (
+                <p className="op-plan-window">
+                  No custom allowance is active. Activate a saved plan below to
+                  give this merchant a free image allowance.
+                </p>
+              )}
+              <p className="op-plan-window">
+                <strong>
+                  Free to the merchant. OpenAI costs are paid by you.
+                </strong>
+                <br />
+                This does not cancel an existing Shopify subscription. The
+                merchant’s image limit of {count(shop.imageLimit)}, account
+                pauses, and image reconciliation holds still apply.
+              </p>
+              {allowanceWindow ? (
+                <p className="op-plan-form-note">
+                  The current allowance window ends{" "}
+                  {dateTime(allowanceWindow.endsAt)}. Activating another plan
+                  keeps that expiry and the {count(allowanceWindow.generated)}{" "}
+                  generated + {count(allowanceWindow.reserved)} reserved images.
+                  The selected plan sets the total limit; it does not add
+                  another image balance.
+                </p>
+              ) : null}
+              <hr className="op-divider" />
+              {shop.status === "uninstalled" ? (
+                <p className="op-subtitle">
+                  This store must reinstall the app before a custom allowance
+                  can be activated.
+                </p>
+              ) : customPlans.plans.length ? (
+                <Form
+                  key={`activate-${allowanceRequestKey}`}
+                  method="post"
+                  className="op-form"
+                  aria-label="Activate a custom image allowance"
+                >
+                  <input
+                    type="hidden"
+                    name="intent"
+                    value="customPlanActivate"
+                  />
+                  <input
+                    type="hidden"
+                    name="requestKey"
+                    value={allowanceRequestKey}
+                  />
+                  <input
+                    type="hidden"
+                    name="expectedUpdatedAt"
+                    value={new Date(shop.updatedAt).toISOString()}
+                  />
+                  <label className="op-field" htmlFor="allowance-plan">
+                    Choose a custom plan
+                    <select
+                      id="allowance-plan"
+                      name="planId"
+                      required
+                      value={selectedPlanId}
+                      onChange={(event) =>
+                        setSelectedPlanId(event.currentTarget.value)
+                      }
+                      disabled={submitting}
+                    >
+                      <option value="" disabled>
+                        Select a free plan
+                      </option>
+                      {customPlans.plans.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.name} — {count(item.includedImages)} images /{" "}
+                          {count(item.durationDays)} days
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {selectedPlan ? (
+                    <div className="op-plan-selection" role="status">
+                      <strong>
+                        {selectedPlan.name}:{" "}
+                        {count(selectedPlan.includedImages)} images
+                      </strong>
+                      <p>
+                        {allowanceWindow
+                          ? `Uses the current window, ending ${dateTime(allowanceWindow.endsAt)}.`
+                          : `Valid for ${count(selectedPlan.durationDays)} days from activation. No automatic renewal.`}
+                      </p>
+                      {allowanceWindow ? (
+                        <p>
+                          {count(
+                            Math.max(
+                              0,
+                              selectedPlan.includedImages -
+                                allowanceWindow.generated -
+                                allowanceWindow.reserved,
+                            ),
+                          )}{" "}
+                          images would remain after existing usage and
+                          reservations.
+                        </p>
+                      ) : null}
+                      <p>
+                        Merchant image limit stays at {count(shop.imageLimit)}.
+                        The merchant can adjust it in their usage controls.
+                      </p>
+                    </div>
+                  ) : null}
+                  <label
+                    className="op-field"
+                    htmlFor="allowance-activate-reason"
+                  >
+                    Reason for this allowance
+                    <textarea
+                      id="allowance-activate-reason"
+                      name="allowanceReason"
+                      rows={3}
+                      required
+                      minLength={3}
+                      maxLength={500}
+                      defaultValue={
+                        allowanceResult?.allowanceIntent ===
+                        "customPlanActivate"
+                          ? allowanceResult.allowanceReason
+                          : ""
+                      }
+                      disabled={submitting}
+                      aria-invalid={Boolean(
+                        allowanceResult?.allowanceIntent ===
+                          "customPlanActivate" &&
+                        allowanceResult.allowanceReasonError,
+                      )}
+                      aria-describedby="allowance-activate-hint"
+                    />
+                    <small
+                      id="allowance-activate-hint"
+                      className={
+                        allowanceResult?.allowanceIntent ===
+                          "customPlanActivate" &&
+                        allowanceResult.allowanceReasonError
+                          ? "op-plan-inline-error"
+                          : undefined
+                      }
+                    >
+                      {(allowanceResult?.allowanceIntent ===
+                        "customPlanActivate" &&
+                        allowanceResult.allowanceReasonError) ||
+                        "Required. This reason is saved in the account history."}
+                    </small>
+                  </label>
+                  <button
+                    className="op-button"
+                    type="submit"
+                    disabled={submitting || !selectedPlanId}
+                  >
+                    {submitting &&
+                    navigation.formData?.get("intent") === "customPlanActivate"
+                      ? "Activating allowance…"
+                      : activeAllowance
+                        ? "Replace free allowance"
+                        : "Activate free plan"}
+                  </button>
+                </Form>
+              ) : (
+                <p className="op-subtitle">
+                  <Link to="/operator/plans">Create a custom plan</Link> to
+                  activate an allowance for this merchant.
+                </p>
+              )}
+              {activeAllowance ? (
+                <details className="op-plan-archive">
+                  <summary>Revoke this allowance</summary>
+                  <p>
+                    Stops new requests from using this free allowance. The
+                    merchant’s Shopify subscription terms stay unchanged.
+                    In-progress image requests must finish or be reviewed first.
+                  </p>
+                  <Form
+                    key={`revoke-${revokeRequestKey}`}
+                    method="post"
+                    className="op-form"
+                    aria-label="Revoke custom image allowance"
+                  >
+                    <input
+                      type="hidden"
+                      name="intent"
+                      value="customPlanRevoke"
+                    />
+                    <input
+                      type="hidden"
+                      name="assignmentId"
+                      value={activeAllowance.id}
+                    />
+                    <input
+                      type="hidden"
+                      name="requestKey"
+                      value={revokeRequestKey}
+                    />
+                    <input
+                      type="hidden"
+                      name="expectedUpdatedAt"
+                      value={new Date(shop.updatedAt).toISOString()}
+                    />
+                    <label
+                      className="op-field"
+                      htmlFor="allowance-revoke-reason"
+                    >
+                      Reason for revoking
+                      <textarea
+                        id="allowance-revoke-reason"
+                        name="allowanceReason"
+                        rows={2}
+                        required
+                        minLength={3}
+                        maxLength={500}
+                        defaultValue={
+                          allowanceResult?.allowanceIntent ===
+                          "customPlanRevoke"
+                            ? allowanceResult.allowanceReason
+                            : ""
+                        }
+                        disabled={submitting}
+                        aria-describedby="allowance-revoke-hint"
+                        aria-invalid={Boolean(
+                          allowanceResult?.allowanceIntent ===
+                            "customPlanRevoke" &&
+                          allowanceResult.allowanceReasonError,
+                        )}
+                      />
+                      <small
+                        id="allowance-revoke-hint"
+                        className={
+                          allowanceResult?.allowanceIntent ===
+                            "customPlanRevoke" &&
+                          allowanceResult.allowanceReasonError
+                            ? "op-plan-inline-error"
+                            : undefined
+                        }
+                      >
+                        {(allowanceResult?.allowanceIntent ===
+                          "customPlanRevoke" &&
+                          allowanceResult.allowanceReasonError) ||
+                          "Required. This reason is saved in the account history."}
+                      </small>
+                    </label>
+                    <label className="op-plan-check">
+                      <input
+                        type="checkbox"
+                        name="confirmed"
+                        value="yes"
+                        required
+                        disabled={submitting}
+                      />
+                      <span>Revoke this merchant’s custom allowance</span>
+                    </label>
+                    <button
+                      className="op-button op-button-quiet"
+                      type="submit"
+                      disabled={submitting}
+                    >
+                      {submitting &&
+                      navigation.formData?.get("intent") === "customPlanRevoke"
+                        ? "Revoking allowance…"
+                        : "Revoke allowance"}
+                    </button>
+                  </Form>
+                </details>
+              ) : null}
+              {customPlans.assignments.length ? (
+                <details className="op-plan-history">
+                  <summary>
+                    Allowance history ({count(customPlans.assignments.length)})
+                  </summary>
+                  <ul>
+                    {customPlans.assignments.map((assignment) => (
+                      <li key={assignment.id}>
+                        <div className="op-plan-history-title">
+                          <strong>{assignment.name}</strong>
+                          <span
+                            className={`op-pill${assignment.id === activeAllowance?.id ? " op-pill-active" : ""}`}
+                          >
+                            {assignment.id === activeAllowance?.id
+                              ? "Active"
+                              : assignment.status === "active"
+                                ? "Expired"
+                                : label(assignment.status)}
+                          </span>
+                        </div>
+                        <p>
+                          {count(assignment.includedImages)} images ·{" "}
+                          {dateTime(assignment.startsAt)} –{" "}
+                          {dateTime(assignment.endsAt)}
+                        </p>
+                        <p>
+                          Activated by {assignment.actor} ·{" "}
+                          {dateTime(assignment.createdAt)}
+                        </p>
+                        <p>Reason: {assignment.reason}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
+            </div>
+          </section>
+
           <section className="op-card" aria-labelledby="account-heading">
             <div className="op-card-head">
               <h2 id="account-heading">Subscription and controls</h2>
@@ -255,17 +495,17 @@ export default function OperatorShop() {
             <div className="op-card-body">
               <dl className="op-data-list">
                 <div>
-                  <dt>Plan</dt>
-                  <dd>{plan.name}</dd>
+                  <dt>Shopify plan</dt>
+                  <dd>{getPlan(shop.planKey).name}</dd>
                 </div>
                 <div>
-                  <dt>Subscription status</dt>
+                  <dt>Shopify subscription status</dt>
                   <dd>{label(shop.subscriptionStatus)}</dd>
                 </div>
                 <div>
-                  <dt>Billing period</dt>
+                  <dt>Shopify billing period</dt>
                   <dd>
-                    {date(period.start)} – {date(period.end)}
+                    {date(shop.periodStart)} – {date(shop.periodEnd)}
                   </dd>
                 </div>
                 <div>

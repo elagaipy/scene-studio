@@ -7,6 +7,7 @@ import prisma from "../db.server";
 import { requireStorefront } from "../services/access.server";
 import { getCatalog, resolveReferences } from "../services/catalog.server";
 import { syncSubscription } from "../services/billing.server";
+import { getActiveCustomPlanAssignment } from "../services/custom-plans.server";
 import { createStorefrontBrandingResolver } from "../services/branding.server";
 import { reserveGeneration } from "../services/core.server";
 import { previewFailure } from "../services/preview-errors.server";
@@ -104,7 +105,13 @@ async function loadProxy({ request }: LoaderFunctionArgs) {
       token: issueStorefrontToken(shop.id),
       demo,
       retentionMinutes,
-      branding: await resolveStorefrontBranding(shop, demo),
+      branding: await resolveStorefrontBranding(
+        {
+          ...shop,
+          complimentary: Boolean(await getActiveCustomPlanAssignment(shop.id)),
+        },
+        demo,
+      ),
     },
     { headers },
   );
@@ -139,8 +146,10 @@ async function acceptPreview({ request }: ActionFunctionArgs) {
   if (!demo) {
     requiredEnv("OPENAI_API_KEY");
     requiredEnv("OPENAI_IMAGE_MODEL");
-    // Always fresh before accepting spend; failed billing verification cannot grant entitlement.
-    await syncSubscription(shop.id, shop.domain);
+    // Complimentary access is checked again atomically when reserving. Shopify access requires a fresh billing snapshot.
+    if (!(await getActiveCustomPlanAssignment(shop.id))) {
+      await syncSubscription(shop.id, shop.domain);
+    }
   }
   const prompt = String(form.get("prompt") || ""),
     style = String(form.get("style") || "minimal"),
@@ -237,9 +246,6 @@ async function acceptPreview({ request }: ActionFunctionArgs) {
       await deletePrivate(sourceKey).catch(() => undefined);
     if (error instanceof Response) throw error;
     const failure = previewFailure(error);
-    return data(
-      { error: failure.error },
-      { status: failure.status, headers },
-    );
+    return data({ error: failure.error }, { status: failure.status, headers });
   }
 }

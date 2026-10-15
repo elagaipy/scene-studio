@@ -119,8 +119,9 @@ export default function Settings() {
           </s-paragraph>
           <s-paragraph>
             “Powered by Scene Studio” is required on the free trial. Active paid
-            plans can hide it using the block’s branding setting. Once
-            published, the credit links to our Shopify App Store listing.
+            plans can hide it using the block’s branding setting. Free custom
+            allowances always retain the branding. Once published, the credit
+            links to our Shopify App Store listing.
           </s-paragraph>
           <s-paragraph color="subdued">
             Use an Online Store 2.0 theme with app block support. Check the

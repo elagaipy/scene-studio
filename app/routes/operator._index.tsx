@@ -170,9 +170,12 @@ export default function OperatorOverview() {
                       </div>
                     </td>
                     <td>
-                      {getPlan(shop.planKey).name}
+                      {shop.activeCustomPlanAssignment?.name ??
+                        getPlan(shop.planKey).name}
                       <span className="op-domain">
-                        {label(shop.subscriptionStatus)}
+                        {shop.activeCustomPlanAssignment
+                          ? "Free custom allowance"
+                          : label(shop.subscriptionStatus)}
                       </span>
                     </td>
                     <td>

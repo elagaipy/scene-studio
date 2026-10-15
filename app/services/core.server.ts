@@ -2,6 +2,10 @@ import { Prisma, type GenerationJob } from "@prisma/client";
 import db from "../db.server";
 import { getPlan } from "../domain/plans";
 import { DEMO_SHOP_DOMAINS, isDemoShop } from "../domain/demo";
+import {
+  customPlanDisplay,
+  isActiveCustomPlanAssignment,
+} from "../domain/custom-plans";
 
 export class AppError extends Error {
   constructor(
@@ -105,12 +109,28 @@ export async function ensureShop(domain: string, name?: string) {
   );
 }
 
+function activeCustomPlanWhere(shopId: string, now = new Date()) {
+  return {
+    shopId,
+    status: "active",
+    startsAt: { lte: now },
+    endsAt: { gt: now },
+  };
+}
+
 export async function getMerchantDashboard(shopId: string) {
   const shop = await db.shop.findUnique({ where: { id: shopId } });
   if (!shop) throw new AppError("Store not found.", "NOT_FOUND", 404);
+  const assignment = await db.customPlanAssignment.findFirst({
+    where: activeCustomPlanWhere(shopId),
+    orderBy: { createdAt: "desc" },
+  });
+  const start = assignment?.startsAt ?? shop.periodStart;
+  const end = assignment?.endsAt ?? shop.periodEnd;
+  const source = assignment ? ("complimentary" as const) : ("shopify" as const);
   const [period, jobs, tickets, openTickets] = await Promise.all([
-    db.usagePeriod.findUnique({
-      where: { shopId_start: { shopId, start: shop.periodStart } },
+    db.usagePeriod.findFirst({
+      where: { shopId, start, entitlementSource: source },
     }),
     db.generationJob.findMany({
       where: { shopId },
@@ -125,24 +145,32 @@ export async function getMerchantDashboard(shopId: string) {
     }),
     db.ticket.count({ where: { shopId, status: { not: "resolved" } } }),
   ]);
-  const plan = getPlan(shop.planKey);
+  const plan = assignment
+    ? customPlanDisplay(assignment)
+    : getPlan(shop.planKey);
   const usage = {
     generated: period?.succeeded ?? 0,
     reserved: period?.reserved ?? 0,
     included: plan.includedImages,
     remaining: Math.max(
       0,
-      shop.imageLimit - (period?.succeeded ?? 0) - (period?.reserved ?? 0),
+      (assignment
+        ? Math.min(shop.imageLimit, assignment.includedImages)
+        : shop.imageLimit) -
+        (period?.succeeded ?? 0) -
+        (period?.reserved ?? 0),
     ),
     estimatedCents: period?.estimatedCents ?? 0,
     budgetCents: shop.budgetCents,
   };
   return {
     shop,
+    access: { source, assignment },
     period: period ?? {
       id: null,
-      start: shop.periodStart,
-      end: shop.periodEnd,
+      start,
+      end,
+      entitlementSource: source,
       succeeded: 0,
       reserved: 0,
       estimatedCents: 0,
@@ -161,6 +189,7 @@ export async function getMerchantDashboard(shopId: string) {
 
 export async function getOperatorDashboard(query?: string) {
   const search = query?.trim().slice(0, 150);
+  const now = new Date();
   const [shops, totals, openTickets, tickets, recentJobs] = await Promise.all([
     db.shop.findMany({
       where: search
@@ -172,7 +201,15 @@ export async function getOperatorDashboard(query?: string) {
           }
         : {},
       include: {
-        periods: { orderBy: { start: "desc" }, take: 1 },
+        customPlanAssignments: {
+          where: {
+            status: "active",
+            startsAt: { lte: now },
+            endsAt: { gt: now },
+          },
+          orderBy: { createdAt: "desc" },
+          take: 1,
+        },
         _count: {
           select: { tickets: { where: { status: { not: "resolved" } } } },
         },
@@ -203,13 +240,25 @@ export async function getOperatorDashboard(query?: string) {
   const generated = new Map(
     perShop.map((period) => [period.shopId, period._sum.succeeded ?? 0]),
   );
+  const currentPeriods = shops.length
+    ? await db.usagePeriod.findMany({
+        where: {
+          OR: shops.map((shop) => ({
+            shopId: shop.id,
+            start: shop.customPlanAssignments[0]?.startsAt ?? shop.periodStart,
+            entitlementSource: shop.customPlanAssignments[0]
+              ? "complimentary"
+              : "shopify",
+          })),
+        },
+      })
+    : [];
   return {
-    shops: shops.map(({ periods, _count, ...shop }) => ({
+    shops: shops.map(({ customPlanAssignments, _count, ...shop }) => ({
       ...shop,
+      activeCustomPlanAssignment: customPlanAssignments[0] ?? null,
       currentPeriod:
-        periods.find(
-          (period) => period.start.getTime() === shop.periodStart.getTime(),
-        ) ?? null,
+        currentPeriods.find((period) => period.shopId === shop.id) ?? null,
       totalGenerated: generated.get(shop.id) ?? 0,
       openTickets: _count.tickets,
     })),
@@ -265,7 +314,12 @@ export async function reserveGeneration(
   return transaction(async (tx) => {
     const shop = await tx.shop.findUnique({ where: { id: shopId } });
     if (!shop) throw new AppError("Store not found.", "NOT_FOUND", 404);
-    if (demo() && !isDemoShop(shop.domain)) throw new AppError("Demo generation is available only for the sample stores.", "DEMO_SHOP_ONLY", 403);
+    if (demo() && !isDemoShop(shop.domain))
+      throw new AppError(
+        "Demo generation is available only for the sample stores.",
+        "DEMO_SHOP_ONLY",
+        403,
+      );
     const existing = await tx.generationJob.findUnique({
       where: { shopId_idempotencyKey: { shopId, idempotencyKey } },
     });
@@ -291,12 +345,17 @@ export async function reserveGeneration(
         403,
       );
     const now = new Date();
+    const assignment = await tx.customPlanAssignment.findFirst({
+      where: activeCustomPlanWhere(shopId, now),
+      orderBy: { createdAt: "desc" },
+    });
     if (
       !demo() &&
       (!shop.shopifyShopId ||
-        !["active", "trial"].includes(shop.subscriptionStatus) ||
-        !shop.subscriptionSyncedAt ||
-        now.getTime() - shop.subscriptionSyncedAt.getTime() > 300_000)
+        (!assignment &&
+          (!["active", "trial"].includes(shop.subscriptionStatus) ||
+            !shop.subscriptionSyncedAt ||
+            now.getTime() - shop.subscriptionSyncedAt.getTime() > 300_000)))
     ) {
       throw new AppError(
         "Your subscription must be verified before generating images. Refresh your plan and try again.",
@@ -304,7 +363,9 @@ export async function reserveGeneration(
         403,
       );
     }
-    if (shop.periodStart > now || shop.periodEnd <= now)
+    const periodStart = assignment?.startsAt ?? shop.periodStart;
+    const periodEnd = assignment?.endsAt ?? shop.periodEnd;
+    if (periodStart > now || periodEnd <= now)
       throw new AppError(
         "Your billing period must be refreshed.",
         "PERIOD_EXPIRED",
@@ -312,14 +373,39 @@ export async function reserveGeneration(
       );
     const shopLock = await tx.shop.updateMany({
       where: { id: shop.id, updatedAt: shop.updatedAt, status: "active" },
-      data: { updatedAt: now },
+      data: {
+        updatedAt: new Date(
+          Math.max(now.getTime(), shop.updatedAt.getTime() + 1),
+        ),
+      },
     });
     if (shopLock.count !== 1) contention();
-    const plan = getPlan(shop.planKey);
+    if (periodEnd <= new Date())
+      throw new AppError(
+        "Your access period ended. Refresh your plan.",
+        "PERIOD_EXPIRED",
+        403,
+      );
+    const plan = assignment
+      ? customPlanDisplay(assignment)
+      : getPlan(shop.planKey);
+    const entitlementSource = assignment ? "complimentary" : "shopify";
+    const existingPeriod = await tx.usagePeriod.findUnique({
+      where: { shopId_start: { shopId, start: periodStart } },
+    });
+    if (
+      existingPeriod &&
+      existingPeriod.entitlementSource !== entitlementSource
+    )
+      throw new AppError(
+        "This allowance requires an account review before use.",
+        "ENTITLEMENT_CONFLICT",
+        409,
+      );
     const period = await tx.usagePeriod.upsert({
-      where: { shopId_start: { shopId, start: shop.periodStart } },
-      create: { shopId, start: shop.periodStart, end: shop.periodEnd },
-      update: { end: shop.periodEnd },
+      where: { shopId_start: { shopId, start: periodStart } },
+      create: { shopId, start: periodStart, end: periodEnd, entitlementSource },
+      update: { end: periodEnd },
     });
     const total = period.succeeded + period.reserved;
     if (total >= shop.imageLimit)
@@ -330,15 +416,17 @@ export async function reserveGeneration(
       );
     if (
       total >= plan.includedImages &&
-      (!shop.overageEnabled || plan.key === "trial")
+      (Boolean(assignment) || !shop.overageEnabled || plan.key === "trial")
     ) {
       throw new AppError(
-        "Your included images have been used. Enable extra images or change plan.",
+        assignment
+          ? "Your complimentary images have been used. Contact support to review your allowance."
+          : "Your included images have been used. Enable extra images or change plan.",
         "ALLOWANCE_EXHAUSTED",
         403,
       );
     }
-    const estimatedCents = estimate(total + 1, plan.key);
+    const estimatedCents = assignment ? 0 : estimate(total + 1, plan.key);
     if (estimatedCents > shop.budgetCents)
       throw new AppError(
         "Your extra-image budget has been reached.",
@@ -358,6 +446,7 @@ export async function reserveGeneration(
       data: {
         shopId,
         periodId: period.id,
+        customPlanAssignmentId: assignment?.id ?? null,
         idempotencyKey,
         prompt,
         style: input.style,
@@ -373,36 +462,82 @@ export async function reserveGeneration(
 
 export async function claimGeneration(): Promise<GenerationJob | null> {
   return transaction(async (tx) => {
-    const eligibleShop = (at: Date): Prisma.ShopWhereInput => ({
+    const baseShop = (): Prisma.ShopWhereInput => ({
       status: "active",
-      ...(demo() ? { domain: { in: [...DEMO_SHOP_DOMAINS] } } : {}),
-      ...(!demo()
+      ...(demo()
+        ? { domain: { in: [...DEMO_SHOP_DOMAINS] } }
+        : { shopifyShopId: { not: null } }),
+    });
+    const eligibleShop = (
+      at: Date,
+      assignmentId: string | null,
+    ): Prisma.ShopWhereInput => ({
+      ...baseShop(),
+      ...(assignmentId
         ? {
-            subscriptionStatus: { in: ["active", "trial"] },
-            subscriptionSyncedAt: {
-              gte: new Date(at.getTime() - 300_000),
+            customPlanAssignments: {
+              some: {
+                id: assignmentId,
+                status: "active",
+                startsAt: { lte: at },
+                endsAt: { gt: at },
+              },
             },
-            shopifyShopId: { not: null },
           }
-        : {}),
+        : !demo()
+          ? {
+              subscriptionStatus: { in: ["active", "trial"] },
+              subscriptionSyncedAt: { gte: new Date(at.getTime() - 300_000) },
+            }
+          : {}),
     });
     const now = new Date();
     const job = await tx.generationJob.findFirst({
       where: {
         status: "queued",
-        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-        period: { end: { gt: now } },
-        shop: eligibleShop(now),
+        AND: [
+          { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+          {
+            OR: [
+              {
+                customPlanAssignmentId: null,
+                period: { entitlementSource: "shopify" },
+                shop: eligibleShop(now, null),
+              },
+              {
+                customPlanAssignmentId: { not: null },
+                period: { entitlementSource: "complimentary" },
+                shop: baseShop(),
+                customPlanAssignment: {
+                  is: {
+                    status: "active",
+                    startsAt: { lte: now },
+                    endsAt: { gt: now },
+                  },
+                },
+              },
+            ],
+          },
+        ],
+        period: { start: { lte: now }, end: { gt: now } },
       },
       orderBy: { createdAt: "asc" },
     });
     if (!job) return null;
-    // Serialize eligibility with billing and pause updates before claiming the
-    // job. A committed hold rejects the claim; a later hold waits for it.
+    // Assignment mutations, pause changes, and claims serialize on the shop row.
+    const shop = await tx.shop.findUniqueOrThrow({ where: { id: job.shopId } });
     const lockAt = new Date();
     const shopLock = await tx.shop.updateMany({
-      where: { id: job.shopId, ...eligibleShop(lockAt) },
-      data: { updatedAt: lockAt },
+      where: {
+        id: job.shopId,
+        updatedAt: shop.updatedAt,
+        ...eligibleShop(lockAt, job.customPlanAssignmentId),
+      },
+      data: {
+        updatedAt: new Date(
+          Math.max(lockAt.getTime(), shop.updatedAt.getTime() + 1),
+        ),
+      },
     });
     if (shopLock.count !== 1) return null;
     const claimedAt = new Date();
@@ -411,6 +546,19 @@ export async function claimGeneration(): Promise<GenerationJob | null> {
         id: job.id,
         status: "queued",
         OR: [{ expiresAt: null }, { expiresAt: { gt: claimedAt } }],
+        period: { start: { lte: claimedAt }, end: { gt: claimedAt } },
+        ...(job.customPlanAssignmentId
+          ? {
+              customPlanAssignment: {
+                is: {
+                  shopId: job.shopId,
+                  status: "active",
+                  startsAt: { lte: claimedAt },
+                  endsAt: { gt: claimedAt },
+                },
+              },
+            }
+          : {}),
       },
       data: { status: "running", claimedAt },
     });
@@ -455,7 +603,11 @@ async function release(
     },
     data: {
       reserved,
-      estimatedCents: estimate(period.succeeded + reserved, shop.planKey),
+      estimatedCents:
+        period.entitlementSource === "complimentary" ||
+        job.customPlanAssignmentId
+          ? 0
+          : estimate(period.succeeded + reserved, shop.planKey),
     },
   });
   if (periodChanged.count !== 1) contention();
@@ -469,17 +621,50 @@ export async function completeGeneration(jobId: string, outputKey: string) {
     const job = await tx.generationJob.findUnique({ where: { id: jobId } });
     if (!job) throw new AppError("Image request not found.", "NOT_FOUND", 404);
     if (job.status !== "running") return job;
-    const [shop, period] = await Promise.all([
+    const [shop, period, assignment] = await Promise.all([
       tx.shop.findUniqueOrThrow({ where: { id: job.shopId } }),
       tx.usagePeriod.findUniqueOrThrow({ where: { id: job.periodId } }),
+      job.customPlanAssignmentId
+        ? tx.customPlanAssignment.findUnique({
+            where: { id: job.customPlanAssignmentId },
+          })
+        : null,
     ]);
-    if (demo() && !isDemoShop(shop.domain)) throw new AppError("Demo processing cannot complete real store jobs.", "DEMO_SHOP_ONLY", 403);
+    const complimentary = period.entitlementSource === "complimentary";
+    if (
+      complimentary !== Boolean(job.customPlanAssignmentId) ||
+      (complimentary &&
+        (!assignment ||
+          assignment.shopId !== job.shopId ||
+          !isActiveCustomPlanAssignment(assignment, new Date()) ||
+          period.start.getTime() !== assignment.startsAt.getTime() ||
+          period.end.getTime() !== assignment.endsAt.getTime()))
+    )
+      return release(
+        tx,
+        job,
+        "Custom access ended or changed before delivery; output was not counted.",
+      );
+    if (demo() && !isDemoShop(shop.domain))
+      throw new AppError(
+        "Demo processing cannot complete real store jobs.",
+        "DEMO_SHOP_ONLY",
+        403,
+      );
     if (job.expiresAt && job.expiresAt <= new Date()) {
-      return release(tx, job, "The preview expired before delivery; output was not counted.", { status: "running" });
+      return release(
+        tx,
+        job,
+        "The preview expired before delivery; output was not counted.",
+        { status: "running" },
+      );
     }
     if (
       shop.status !== "active" ||
-      (!demo() && !["active", "trial"].includes(shop.subscriptionStatus))
+      (!demo() &&
+        (!shop.shopifyShopId ||
+          (!complimentary &&
+            !["active", "trial"].includes(shop.subscriptionStatus))))
     ) {
       return release(
         tx,
@@ -489,7 +674,7 @@ export async function completeGeneration(jobId: string, outputKey: string) {
     }
     if (
       period.end <= new Date() ||
-      period.start.getTime() !== shop.periodStart.getTime()
+      (!complimentary && period.start.getTime() !== shop.periodStart.getTime())
     ) {
       return release(
         tx,
@@ -504,14 +689,31 @@ export async function completeGeneration(jobId: string, outputKey: string) {
         status: "active",
         subscriptionStatus: shop.subscriptionStatus,
       },
-      data: { updatedAt: new Date() },
+      data: {
+        updatedAt: new Date(Math.max(Date.now(), shop.updatedAt.getTime() + 1)),
+      },
     });
     if (shopLock.count !== 1) contention();
     // The store lock can wait behind another transaction. Recheck the delivery
     // deadline immediately before the output becomes usage.
     if (job.expiresAt && job.expiresAt <= new Date()) {
-      return release(tx, job, "The preview expired before delivery; output was not counted.", { status: "running" });
+      return release(
+        tx,
+        job,
+        "The preview expired before delivery; output was not counted.",
+        { status: "running" },
+      );
     }
+    if (
+      period.end <= new Date() ||
+      (assignment && !isActiveCustomPlanAssignment(assignment, new Date()))
+    )
+      return release(
+        tx,
+        job,
+        "The access period ended before delivery; output was not counted.",
+        { status: "running" },
+      );
     const changed = await tx.generationJob.updateMany({
       where: { id: job.id, status: "running" },
       data: { status: "succeeded", outputKey, failure: null },
@@ -529,7 +731,9 @@ export async function completeGeneration(jobId: string, outputKey: string) {
       data: {
         succeeded: { increment: 1 },
         reserved,
-        estimatedCents: estimate(period.succeeded + 1 + reserved, plan.key),
+        estimatedCents: complimentary
+          ? 0
+          : estimate(period.succeeded + 1 + reserved, plan.key),
       },
     });
     if (periodChanged.count !== 1) contention();
@@ -540,10 +744,16 @@ export async function completeGeneration(jobId: string, outputKey: string) {
         periodId: period.id,
         images: 1,
         estimatedCents:
-          period.succeeded >= plan.includedImages ? plan.extraImageCents : 0,
+          !complimentary && period.succeeded >= plan.includedImages
+            ? plan.extraImageCents
+            : 0,
       },
     });
-    if (plan.key !== "trial" && shop.subscriptionStatus === "active") {
+    if (
+      !complimentary &&
+      plan.key !== "trial" &&
+      shop.subscriptionStatus === "active"
+    ) {
       await tx.billingOutbox.create({
         data: {
           shopId: shop.id,
@@ -742,6 +952,25 @@ export async function setShopStatus(
           : {}),
       },
     });
+    if (status === "uninstalled") {
+      const revoked = await tx.customPlanAssignment.updateMany({
+        where: { shopId, status: "active" },
+        data: { status: "revoked", revokedAt: new Date() },
+      });
+      if (revoked.count)
+        await tx.auditLog.create({
+          data: {
+            shopId,
+            actor: cleanText(actor, "Actor", 1, 150),
+            action: "custom_plan.uninstalled",
+            details: JSON.stringify({
+              reason:
+                "App uninstall revoked complimentary access; reinstall requires a new operator activation.",
+              revokedAssignments: revoked.count,
+            }),
+          },
+        });
+    }
     if (status !== "active") {
       const queued = await tx.generationJob.findMany({
         where: { shopId, status: "queued" },

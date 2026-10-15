@@ -10,6 +10,7 @@ import {
   reserveGeneration,
 } from "../services/core.server";
 import { syncSubscription } from "../services/billing.server";
+import { getActiveCustomPlanAssignment } from "../services/custom-plans.server";
 import {
   count,
   dashboardLinks,
@@ -99,7 +100,9 @@ export async function action({ request }: ActionFunctionArgs) {
           { status: 503 },
         );
       try {
-        await syncSubscription(shop.id, shop.domain);
+        if (!(await getActiveCustomPlanAssignment(shop.id))) {
+          await syncSubscription(shop.id, shop.domain);
+        }
       } catch {
         return data(
           {
@@ -139,7 +142,7 @@ export async function action({ request }: ActionFunctionArgs) {
   }
 }
 export default function Studio() {
-  const { jobs, usage, shop, demo, idempotencyKey, now } =
+  const { jobs, usage, shop, demo, idempotencyKey, now, access } =
     useLoaderData<typeof loader>();
   const fetcher = useFetcher<typeof action>(),
     revalidator = useRevalidator();
@@ -181,7 +184,11 @@ export default function Studio() {
         Usage and limits
       </s-button>
       <DemoBanner demo={demo} />
-      <SubscriptionBanner demo={demo} status={shop.subscriptionStatus} />
+      <SubscriptionBanner
+        demo={demo}
+        status={shop.subscriptionStatus}
+        complimentary={access.assignment}
+      />
       <Notice
         error={fetcher.data?.error}
         fieldErrors={{

@@ -9,6 +9,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { requireMerchant } from "../services/access.server";
 import { assertSameOrigin } from "../services/security.server";
 import { getMerchantDashboard } from "../services/core.server";
+import { getActiveCustomPlanAssignment } from "../services/custom-plans.server";
 import { setDemoPlan } from "../services/billing.server";
 import {
   loadPlansBilling,
@@ -28,14 +29,24 @@ import {
 export const links = dashboardLinks;
 export async function loader({ request }: LoaderFunctionArgs) {
   const { shop, demo } = await requireMerchant(request);
-  const billing = await loadPlansBilling(shop, demo);
+  const assignment = await getActiveCustomPlanAssignment(shop.id);
+  const billing = await loadPlansBilling(
+    shop,
+    demo,
+    undefined,
+    Boolean(assignment),
+  );
   const dashboard = await getMerchantDashboard(shop.id);
   return {
     ...dashboard,
     demo,
     ...billing,
     planStatus: planStatusPresentation(
-      billing.subscriptionState,
+      dashboard.access.source === "complimentary"
+        ? "complimentary"
+        : billing.subscriptionState === "complimentary"
+          ? "unverified"
+          : billing.subscriptionState,
       dashboard.plan,
       Boolean(billing.billingUrl) || demo,
     ),
@@ -77,6 +88,8 @@ export default function Plans() {
     billingUrl,
     billingMessage,
     planStatus,
+    access,
+    shop,
   } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const revalidator = useRevalidator();
@@ -89,9 +102,11 @@ export default function Plans() {
           heading={
             billingUrl
               ? "Subscription check needs attention"
-              : "Plan setup is incomplete"
+              : access.assignment
+                ? "Shopify paid plans are not available yet"
+                : "Plan setup is incomplete"
           }
-          tone="warning"
+          tone={access.assignment ? "info" : "warning"}
         >
           <s-stack direction="block" gap="base">
             <s-paragraph>{billingMessage}</s-paragraph>
@@ -111,7 +126,11 @@ export default function Plans() {
           </s-stack>
         </s-banner>
       ) : null}
-      <s-section heading="Your subscription">
+      <s-section
+        heading={
+          access.assignment ? "Your free custom allowance" : "Your subscription"
+        }
+      >
         <s-stack direction="block" gap="base">
           <s-stack direction="inline" gap="base">
             <s-heading>{planStatus.heading}</s-heading>
@@ -121,7 +140,8 @@ export default function Plans() {
           </s-stack>
           {planStatus.currentPlanKey ? (
             <s-paragraph>
-              {count(current.includedImages)} included images · Billing period{" "}
+              {count(current.includedImages)} included images ·{" "}
+              {access.assignment ? "Allowance period" : "Billing period"}{" "}
               {date(period.start)} – {date(period.end)}
             </s-paragraph>
           ) : (
@@ -131,6 +151,16 @@ export default function Plans() {
             Every successful image counts once. Unused images do not carry over.
             Merchant tests and shopper generations share the same allowance.
           </s-paragraph>
+          {access.assignment ? (
+            <s-paragraph>
+              Free to your store, with no extra usage charges or automatic
+              renewal. Your image limit is {count(shop.imageLimit)}; increase it
+              in Usage and limits if needed. Powered by Scene Studio branding
+              stays visible. This allowance does not cancel an existing Shopify
+              subscription. After expiry, access returns to your verified
+              Shopify plan.
+            </s-paragraph>
+          ) : null}
           {!demo && billingUrl ? (
             <s-button variant="primary" href={billingUrl} target="_top">
               {planStatus.currentPlanKey

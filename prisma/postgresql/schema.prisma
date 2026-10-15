@@ -14,73 +14,78 @@ datasource db {
 }
 
 model Shop {
-  id                   String          @id @default(uuid())
-  domain               String          @unique
-  name                 String
-  shopifyShopId        String?
-  status               String          @default("active")
-  planKey              String          @default("trial")
-  subscriptionId       String?
-  subscriptionStatus   String          @default("unknown")
-  subscriptionSyncedAt DateTime?
-  periodStart          DateTime
-  periodEnd            DateTime
-  imageLimit           Int             @default(10)
-  budgetCents          Int             @default(0)
-  overageEnabled       Boolean         @default(false)
-  widgetEnabled        Boolean         @default(false)
-  createdAt            DateTime        @default(now())
-  updatedAt            DateTime        @updatedAt
-  periods              UsagePeriod[]
-  jobs                 GenerationJob[]
-  usageEvents          UsageEvent[]
-  billingOutbox        BillingOutbox[]
-  tickets              Ticket[]
-  auditLogs            AuditLog[]
+  id                    String                 @id @default(uuid())
+  domain                String                 @unique
+  name                  String
+  shopifyShopId         String?
+  status                String                 @default("active")
+  planKey               String                 @default("trial")
+  subscriptionId        String?
+  subscriptionStatus    String                 @default("unknown")
+  subscriptionSyncedAt  DateTime?
+  periodStart           DateTime
+  periodEnd             DateTime
+  imageLimit            Int                    @default(10)
+  budgetCents           Int                    @default(0)
+  overageEnabled        Boolean                @default(false)
+  widgetEnabled         Boolean                @default(false)
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+  periods               UsagePeriod[]
+  jobs                  GenerationJob[]
+  usageEvents           UsageEvent[]
+  billingOutbox         BillingOutbox[]
+  tickets               Ticket[]
+  auditLogs             AuditLog[]
+  customPlanAssignments CustomPlanAssignment[]
 }
 
 model UsagePeriod {
-  id             String          @id @default(uuid())
-  shopId         String
-  start          DateTime
-  end            DateTime
-  succeeded      Int             @default(0)
-  reserved       Int             @default(0)
-  estimatedCents Int             @default(0)
-  shop           Shop            @relation(fields: [shopId], references: [id], onDelete: Cascade)
-  jobs           GenerationJob[]
-  usageEvents    UsageEvent[]
+  entitlementSource String          @default("shopify")
+  id                String          @id @default(uuid())
+  shopId            String
+  start             DateTime
+  end               DateTime
+  succeeded         Int             @default(0)
+  reserved          Int             @default(0)
+  estimatedCents    Int             @default(0)
+  shop              Shop            @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  jobs              GenerationJob[]
+  usageEvents       UsageEvent[]
 
   @@unique([shopId, start])
   @@index([shopId, end])
 }
 
 model GenerationJob {
-  id               String      @id @default(uuid())
-  shopId           String
-  idempotencyKey   String
-  periodId         String
-  status           String      @default("queued")
-  prompt           String
-  style            String
-  inputJson        String
-  sourceKey        String?
-  outputKey        String?
-  previewTokenHash String?
-  expiresAt        DateTime?
-  failure          String?
-  reservedCents    Int         @default(0)
-  claimedAt        DateTime?
-  createdAt        DateTime    @default(now())
-  updatedAt        DateTime    @updatedAt
-  shop             Shop        @relation(fields: [shopId], references: [id], onDelete: Cascade)
-  period           UsagePeriod @relation(fields: [periodId], references: [id], onDelete: Cascade)
-  usageEvent       UsageEvent?
+  customPlanAssignmentId String?
+  customPlanAssignment   CustomPlanAssignment? @relation(fields: [customPlanAssignmentId], references: [id], onDelete: SetNull)
+  id                     String                @id @default(uuid())
+  shopId                 String
+  idempotencyKey         String
+  periodId               String
+  status                 String                @default("queued")
+  prompt                 String
+  style                  String
+  inputJson              String
+  sourceKey              String?
+  outputKey              String?
+  previewTokenHash       String?
+  expiresAt              DateTime?
+  failure                String?
+  reservedCents          Int                   @default(0)
+  claimedAt              DateTime?
+  createdAt              DateTime              @default(now())
+  updatedAt              DateTime              @updatedAt
+  shop                   Shop                  @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  period                 UsagePeriod           @relation(fields: [periodId], references: [id], onDelete: Cascade)
+  usageEvent             UsageEvent?
 
   @@unique([shopId, idempotencyKey])
   @@index([status, createdAt])
   @@index([shopId, createdAt])
   @@index([expiresAt])
+  @@index([customPlanAssignmentId])
 }
 
 model UsageEvent {
@@ -195,7 +200,6 @@ model Session {
   refreshTokenExpires DateTime?
 }
 
-
 // The app has one owner account. No authentication secrets belong to a merchant.
 model OperatorSecurity {
   id                     String                 @id
@@ -220,4 +224,43 @@ model OperatorRecoveryCode {
   owner     OperatorSecurity @relation(fields: [ownerId], references: [id], onDelete: Cascade)
 
   @@index([ownerId, usedAt])
+}
+
+// Immutable, complimentary templates. Archiving never changes an assignment.
+model CustomPlan {
+  id             String                 @id @default(uuid())
+  name           String
+  description    String
+  includedImages Int
+  durationDays   Int
+  archivedAt     DateTime?
+  createdAt      DateTime               @default(now())
+  assignments    CustomPlanAssignment[]
+
+  @@index([archivedAt, createdAt])
+}
+
+// Terms are snapshotted; changing plans within a window preserves its usage.
+model CustomPlanAssignment {
+  id               String          @id @default(uuid())
+  shopId           String
+  planId           String
+  name             String
+  includedImages   Int
+  durationDays     Int
+  startsAt         DateTime
+  endsAt           DateTime
+  status           String          @default("active")
+  reason           String
+  actor            String
+  requestKey       String          @unique
+  revokeRequestKey String?         @unique
+  createdAt        DateTime        @default(now())
+  revokedAt        DateTime?
+  shop             Shop            @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  plan             CustomPlan      @relation(fields: [planId], references: [id], onDelete: Restrict)
+  jobs             GenerationJob[]
+
+  @@index([shopId, status, endsAt])
+  @@index([shopId, startsAt])
 }

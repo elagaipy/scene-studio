@@ -9,7 +9,7 @@ type BrandingShop = Pick<
   | "subscriptionSyncedAt"
   | "periodStart"
   | "periodEnd"
->;
+> & { complimentary?: boolean };
 
 // Match the existing generation entitlement freshness window. A stale paid-plan
 // label alone must never grant permission to remove the storefront credit.
@@ -46,6 +46,7 @@ export function storefrontBranding(
   const verifiedAt = shop.subscriptionSyncedAt?.getTime() ?? NaN;
   const verificationAge = currentTime - verifiedAt;
   const canHide =
+    !shop.complimentary &&
     shop.status === "active" &&
     paidPlan(shop.planKey) &&
     shop.subscriptionStatus === "active" &&
@@ -80,6 +81,7 @@ export function createStorefrontBrandingResolver(
     const branding = storefrontBranding(shop, now);
     if (
       demo ||
+      shop.complimentary ||
       !branding.required ||
       shop.status !== "active" ||
       !paidPlan(shop.planKey) ||

@@ -183,3 +183,55 @@ test("local plan preview does not contact Shopify or imply approved billing", as
     "Preview plan",
   );
 });
+
+test("an operator allowance remains available while Shopify pricing is pending", async () => {
+  process.env.SHOPIFY_PRICING_ENABLED = "false";
+  const result = await loadPlansBilling(
+    shop,
+    false,
+    {
+      pricingUrl: () => {
+        throw new Error("Pricing is not configured");
+      },
+      syncSubscription: async () => {
+        throw new Error(
+          "Complimentary access must not require Shopify billing",
+        );
+      },
+    },
+    true,
+  );
+  assert.equal(result.subscriptionState, "complimentary");
+  assert.equal(result.billingUrl, null);
+  assert.doesNotMatch(result.billingMessage ?? "", /generation remains paused/);
+  assert.deepEqual(
+    planStatusPresentation(result.subscriptionState, {
+      key: "custom:example",
+      name: "Launch partner",
+    }),
+    {
+      currentPlanKey: "custom:example",
+      heading: "Launch partner",
+      badge: "Free custom allowance",
+      detail: null,
+    },
+  );
+});
+
+test("a complimentary allowance keeps configured Shopify management available without granting a paid plan", async () => {
+  const result = await loadPlansBilling(
+    shop,
+    false,
+    {
+      pricingUrl: () =>
+        "https://admin.shopify.com/store/test-shop/charges/scene-studio/pricing_plans",
+      syncSubscription: async () => {
+        throw new Error("Must not request billing for a free allowance");
+      },
+    },
+    true,
+  );
+  assert.equal(result.subscriptionState, "complimentary");
+  assert.ok(result.billingUrl);
+  assert.equal(result.billingMessage, undefined);
+});

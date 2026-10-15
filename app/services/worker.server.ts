@@ -25,6 +25,29 @@ async function removeSource(id: string, sourceKey: string | null) {
 }
 export async function cleanupExpired() {
   const now = new Date();
+  // A custom grant may expire while queued, even for merchant jobs with no photo
+  // deadline. Release those reservations without invoking the image provider.
+  const expiredCustomJobs = await prisma.generationJob.findMany({
+    where: {
+      ...(isDemo ? { shop: { domain: { in: [...DEMO_SHOP_DOMAINS] } } } : {}),
+      status: "queued",
+      period: { entitlementSource: "complimentary" },
+      OR: [
+        { period: { end: { lte: now } } },
+        { customPlanAssignmentId: null },
+        { customPlanAssignment: { is: { status: { not: "active" } } } },
+        { customPlanAssignment: { is: { endsAt: { lte: now } } } },
+      ],
+    },
+    take: 100,
+  });
+  for (const job of expiredCustomJobs)
+    await failGeneration(
+      job.id,
+      "Complimentary access ended before generation started.",
+      false,
+      { status: "queued" },
+    );
   // Heartbeats distinguish active work from a crash, which never retries OpenAI.
   const stale = await prisma.generationJob.findMany({
     where: {
@@ -108,6 +131,8 @@ export async function refreshQueuedEntitlements() {
       jobs: {
         some: {
           status: "queued",
+          customPlanAssignmentId: null,
+          period: { entitlementSource: "shopify" },
           OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
         },
       },

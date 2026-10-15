@@ -266,3 +266,26 @@ test("missing or unsafe destinations retain the credit without a link", () => {
     );
   }
 });
+
+test("free custom allowances retain branding even when the underlying Shopify plan is paid", async () => {
+  assert.equal(
+    storefrontBranding({ ...paidShop, complimentary: true }, now, "").required,
+    true,
+  );
+  let refreshed = false;
+  const resolve = createStorefrontBrandingResolver(
+    async () => {
+      refreshed = true;
+      return paidShop;
+    },
+    () => now,
+  );
+  const result = await resolve({
+    ...paidShop,
+    id: "custom-branding-shop",
+    domain: "custom-branding.myshopify.com",
+    complimentary: true,
+  });
+  assert.equal(result.required, true);
+  assert.equal(refreshed, false);
+});

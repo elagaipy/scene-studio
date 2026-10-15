@@ -1,7 +1,7 @@
 export type PlanKey = "trial" | "starter" | "growth" | "scale";
 
 export interface Plan {
-  key: PlanKey;
+  key: string;
   name: string;
   monthlyCents: number;
   includedImages: number;

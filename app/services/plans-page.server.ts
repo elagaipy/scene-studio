@@ -10,13 +10,19 @@ type BillingDependencies = {
 };
 
 export type PlanSubscriptionState =
-  "preview" | "verified" | "cancelled" | "held" | "unverified";
+  | "preview"
+  | "verified"
+  | "cancelled"
+  | "held"
+  | "unverified"
+  | "complimentary";
 
 /** Navigation to Shopify is independent from granting a verified entitlement. */
 export async function loadPlansBilling(
   shop: PlanAccount,
   demo: boolean,
   dependencies: BillingDependencies = { pricingUrl, syncSubscription },
+  complimentary = false,
 ) {
   let billingUrl: string | null = null;
   let billingMessage: string | undefined;
@@ -35,6 +41,14 @@ export async function loadPlansBilling(
       billingMessage =
         "Shopify plan selection has not been configured correctly. Contact support to finish the setup, then retry.";
     }
+  }
+
+  if (complimentary) {
+    return {
+      billingUrl,
+      billingMessage,
+      subscriptionState: "complimentary" as const,
+    };
   }
 
   try {
@@ -66,6 +80,14 @@ export function planStatusPresentation(
   plan: { key: string; name: string },
   planSelectionAvailable = true,
 ) {
+  if (state === "complimentary") {
+    return {
+      currentPlanKey: plan.key,
+      heading: plan.name,
+      badge: "Free custom allowance",
+      detail: null,
+    };
+  }
   if (state === "verified" || state === "preview") {
     return {
       currentPlanKey: plan.key,

@@ -50,10 +50,23 @@ export function DemoBanner({ demo }: { demo: boolean }) {
 export function SubscriptionBanner({
   demo,
   status,
+  complimentary,
 }: {
   demo: boolean;
   status: string;
+  complimentary?: { name: string; endsAt: string | Date } | null;
 }) {
+  if (complimentary)
+    return (
+      <s-banner heading="Free custom allowance active" tone="info">
+        <s-paragraph>
+          {complimentary.name} is available until{" "}
+          {dateTime(complimentary.endsAt)}. These images have no extra usage
+          charges. Your image limit still applies.{" "}
+          <s-link href="/app/plans">View allowance</s-link>
+        </s-paragraph>
+      </s-banner>
+    );
   if (demo || status === "active" || status === "trial") return null;
   return (
     <s-banner heading="Review your subscription" tone="warning">
