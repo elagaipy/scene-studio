@@ -21,7 +21,7 @@
     "dev:local": "tsx scripts/local-dev.ts",
     "preview:local": "tsx scripts/local-dev.ts --built",
     "demo:setup": "tsx scripts/demo-setup.ts",
-    "test": "tsx --test tests/*.test.ts",
+    "test": "tsx --test --test-concurrency=2 tests/*.test.ts",
     "worker": "tsx scripts/worker.ts",
     "seed": "tsx scripts/seed.ts",
     "prestart": "node scripts/check-production.mjs",
