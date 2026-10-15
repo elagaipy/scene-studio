@@ -381,3 +381,36 @@ test("public proxy converts missing generation setup into safe503 JSON and prese
   assert.equal(internal.init?.status, 503); assert.doesNotMatch(internal.data.error, /password|private|stack/);
 });
 
+
+test("disabled storefront widgets return actionable JSON data for sessions and generation without changing merchant controls", async () => {
+  const proxy = await import("../app/routes/proxy.style");
+  const shop = await core.ensureShop("demo.myshopify.com", "Disabled widget fixture");
+  await db.shop.update({ where: { id: shop.id }, data: { widgetEnabled: false, imageLimit: 0 } });
+  const url = new URL("http://localhost/proxy/style?intent=session");
+  for (const method of ["GET", "POST"]) {
+    const args = {
+      request: new Request(url, { method }),
+      url,
+      pattern: url.pathname,
+      params: {},
+      context: {},
+    };
+    const result = method === "GET" ? await proxy.loader(args) : await proxy.action(args);
+    assert.ok(result && !(result instanceof Response) && "data" in result);
+    assert.equal(result.init?.status, 403);
+    assert.ok("error" in result.data);
+    assert.match(result.data.error, /turned off/);
+    assert.match(result.data.error, /store owner.*Widget settings/);
+    assert.doesNotMatch(result.data.error, /temporarily unavailable|stack|secret|token/);
+    assert.equal(new Headers(result.init?.headers).get("Cache-Control"), "no-store");
+  }
+  const unchanged = await db.shop.findUniqueOrThrow({ where: { id: shop.id } });
+  assert.equal(unchanged.widgetEnabled, false);
+  assert.equal(unchanged.imageLimit, 0);
+  assert.equal(await db.generationJob.count(), 0);
+  await db.shop.update({ where: { id: shop.id }, data: { widgetEnabled: true } });
+  const enabled = await proxy.loader({ request: new Request(url), url, pattern: url.pathname, params: {}, context: {} });
+  assert.ok(enabled && !(enabled instanceof Response) && "data" in enabled && "token" in enabled.data);
+  assert.equal(typeof enabled.data.token, "string");
+  assert.equal((await db.shop.findUniqueOrThrow({ where: { id: shop.id } })).imageLimit, 0);
+});

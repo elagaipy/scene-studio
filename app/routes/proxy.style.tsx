@@ -9,7 +9,7 @@ import { getCatalog, resolveReferences } from "../services/catalog.server";
 import { syncSubscription } from "../services/billing.server";
 import { getActiveCustomPlanAssignment } from "../services/custom-plans.server";
 import { createStorefrontBrandingResolver } from "../services/branding.server";
-import { reserveGeneration } from "../services/core.server";
+import { AppError, reserveGeneration } from "../services/core.server";
 import { previewFailure } from "../services/preview-errors.server";
 import { publicProxyBoundary } from "../services/public-proxy.server";
 import { retentionMinutes, requiredEnv } from "../services/config.server";
@@ -40,11 +40,17 @@ async function loadProxy({ request }: LoaderFunctionArgs) {
   const { shop, admin, demo } = await requireStorefront(request),
     url = new URL(request.url),
     intent = url.searchParams.get("intent") || "session";
-  if (!shop.widgetEnabled || shop.status !== "active")
+  if (shop.status !== "active")
     throw new Response("Styling is currently unavailable", {
       status: 403,
       headers,
     });
+  if (!shop.widgetEnabled)
+    throw new AppError(
+      "Styling is turned off for this store. The store owner can turn it on in Scene Studio's Widget settings.",
+      "WIDGET_DISABLED",
+      403,
+    );
   // App proxy requests carry a signed shop identity. A preview additionally requires a random capability.
   if (intent === "status" || intent === "image") {
     const token = url.searchParams.get("token") || "";
@@ -121,11 +127,17 @@ export async function action(args: ActionFunctionArgs) {
 }
 async function acceptPreview({ request }: ActionFunctionArgs) {
   const { shop, admin, demo } = await requireStorefront(request);
-  if (!shop.widgetEnabled || shop.status !== "active")
+  if (shop.status !== "active")
     throw new Response("Styling is currently unavailable", {
       status: 403,
       headers,
     });
+  if (!shop.widgetEnabled)
+    throw new AppError(
+      "Styling is turned off for this store. The store owner can turn it on in Scene Studio's Widget settings.",
+      "WIDGET_DISABLED",
+      403,
+    );
   // Shopify signs the tenant query; bind browser capability to that verified tenant.
   const bytes = await boundedBody(request, 7 * 1024 * 1024);
   const form = await new Request(request.url, {
