@@ -125,7 +125,10 @@ export default function Privacy() {
           removes remaining image files and redacts the saved prompt and
           product-selection input. Cleanup runs in the background; a processing
           delay or service outage can delay physical deletion. Saving a preview
-          to your device creates your own copy.
+          to your device creates your own copy. The merchant can review retained
+          request details, selected products, consent and temporary images in
+          their authenticated Scene Studio dashboard. This does not extend the
+          retention period.
         </p>
         <p>
           Job status and usage counts remain after image expiry. Store settings,

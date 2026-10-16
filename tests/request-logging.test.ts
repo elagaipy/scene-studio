@@ -8,17 +8,24 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-async function waitFor(check: () => boolean, timeout = 5000) {
+async function waitFor(
+  check: () => boolean,
+  timeout = 5000,
+  phase = "request logs",
+) {
   const deadline = Date.now() + timeout;
   while (!check()) {
-    if (Date.now() > deadline) throw new Error("Fixture server timed out.");
+    if (Date.now() > deadline)
+      throw new Error(
+        `Fixture server timed out waiting for ${phase} after ${timeout} ms.`,
+      );
     await new Promise((done) => setTimeout(done, 10));
   }
 }
 
 test(
   "real serve CLI omits auth queries from logs while preserving routing, assets and graceful close",
-  { timeout: 15000 },
+  { timeout: 90000 },
   async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "scene-request-log-test-"));
     assert.equal(dirname(resolve(directory)), resolve(tmpdir()));
@@ -85,6 +92,7 @@ test(
     const wrapper = fileURLToPath(
       new URL("../scripts/serve.mjs", import.meta.url),
     );
+    const startedAt = Date.now();
     const child = spawn(
       process.execPath,
       ["--import", pathToFileURL(signals).href, wrapper, build],
@@ -112,7 +120,22 @@ test(
       if (child.exitCode === null && child.signalCode === null) child.kill();
       await exited;
     };
-    await waitFor(() => output.includes("[react-router-serve]"));
+    // This launches the real framework CLI from a cold child process. Antivirus
+    // and cold module reads can exceed five seconds on Windows even though the
+    // HTTP assertions are fast. Keep a separate bounded startup deadline; the
+    // post-request log deadline and all secret-redaction assertions stay strict.
+    await waitFor(
+      () => {
+        if (child.exitCode !== null || child.signalCode !== null)
+          throw new Error(
+            `Fixture server exited before listening (code ${child.exitCode}, signal ${child.signalCode}).`,
+          );
+        return output.includes("[react-router-serve]");
+      },
+      60000,
+      "CLI startup",
+    );
+    t.diagnostic(`Real serve CLI startup: ${Date.now() - startedAt} ms`);
     const base = "http://127.0.0.1:" + port;
     const query =
       "id_token=fixture-jwt-a.b.c&hmac=fixture-hmac&session=fixture-session&shop=fixture.myshopify.com&host=fixture-host&locale=en&return_to=%2Fapp%3Ftab%3Dbilling&unknown=fixture-private-value";

@@ -196,8 +196,9 @@ export default function Plans() {
       <s-section heading="Compare plans">
         <s-stack direction="block" gap="base">
           <s-paragraph color="subdued">
-            Proposed pricing in USD. Final prices and any subscription change
-            are shown for your approval in Shopify.
+            {billingUrl
+              ? "Pricing in USD. Review the final price and approve any subscription change in Shopify."
+              : "Proposed pricing in USD. Final prices and any subscription change are shown for your approval in Shopify."}
           </s-paragraph>
           <div className="ss-plans">
             {PLAN_LIST.map((plan) => (
@@ -213,7 +214,13 @@ export default function Plans() {
                   {planStatus.currentPlanKey === plan.key ? (
                     <s-badge tone="success">Current</s-badge>
                   ) : (
-                    <s-badge>Draft price</s-badge>
+                    <s-badge>
+                      {billingUrl
+                        ? plan.key === "trial"
+                          ? "Free trial"
+                          : "Monthly plan"
+                        : "Draft price"}
+                    </s-badge>
                   )}
                   <p className="ss-price">
                     {money(plan.monthlyCents)}{" "}

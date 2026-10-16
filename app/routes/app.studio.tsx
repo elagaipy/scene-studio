@@ -179,6 +179,9 @@ export default function Studio() {
       <s-button slot="secondary-actions" href="/app/usage">
         Usage and limits
       </s-button>
+      <s-button slot="secondary-actions" href="/app/requests">
+        Request history
+      </s-button>
       <DemoBanner demo={demo} />
       <SubscriptionBanner
         demo={demo}

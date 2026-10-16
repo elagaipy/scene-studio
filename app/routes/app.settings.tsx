@@ -88,8 +88,9 @@ export default function Settings() {
           <s-ordered-list>
             <s-list-item>
               Choose a theme below to open Online Store &gt; Themes. Find the
-              theme you want to use and select Edit theme. Start with a duplicate
-              or draft theme if you want to try the setup before going live.
+              theme you want to use and select Edit theme. Start with a
+              duplicate or draft theme if you want to try the setup before going
+              live.
             </s-list-item>
             <s-list-item>
               In the theme editor, choose the page template where shoppers will
@@ -99,9 +100,10 @@ export default function Settings() {
               workspace instead.
             </s-list-item>
             <s-list-item>
-              Select the block to adjust its heading, colors, layout, and spacing.
-              Preview your changes on desktop and mobile, then save the theme.
-              Saving a draft theme does not publish it to your storefront.
+              Select the block to adjust its heading, colors, layout, and
+              spacing. Preview your changes on desktop and mobile, then save the
+              theme. Saving a draft theme does not publish it to your
+              storefront.
             </s-list-item>
             <s-list-item>
               Return here, enable image generation for shoppers, and save your
@@ -110,10 +112,10 @@ export default function Settings() {
             </s-list-item>
             <s-list-item>
               Open the theme preview and test product selection, variants,
-              quantities, a generated preview, and add to cart. Review the consent
-              and AI provider notice before generating. Upload only photos you
-              have permission to use. Publish the theme only when you are happy
-              with the result.
+              quantities, a generated preview, and add to cart. Review the
+              consent and AI provider notice before generating. Upload only
+              photos you have permission to use. Publish the theme only when you
+              are happy with the result.
             </s-list-item>
           </s-ordered-list>
           {demo ? (
@@ -144,9 +146,9 @@ export default function Settings() {
           </s-paragraph>
           <s-paragraph color="subdued">
             If Scene styling workspace is missing from the Apps picker, check
-            that Scene Studio is installed and try an Apps section on a supported
-            template. If your theme has no app block support, choose a compatible
-            theme or contact support. No theme code edits are needed.
+            that Scene Studio is installed and try an Apps section on a
+            supported template. If your theme has no app block support, choose a
+            compatible theme or contact support. No theme code edits are needed.
           </s-paragraph>
           <s-link
             href="https://help.shopify.com/en/manual/online-store/themes/customizing-themes/apps"
@@ -195,17 +197,24 @@ export default function Settings() {
         <s-stack direction="block" gap="base">
           <s-paragraph>
             Shoppers may use their own table photo after confirming that they
-            have permission to upload it and allow processing by the AI provider identified in the widget.
+            have permission to upload it and allow processing by the AI provider
+            identified in the widget.
           </s-paragraph>
           <s-paragraph>
             Preview access expires 15 minutes after the request. Uploaded photos
             are removed after processing, and background cleanup removes expired
-            files and prompts. Service outages can delay physical deletion.
-            The selected AI provider has separate retention rules. Usage totals remain available
-            without the photo. AI previews may differ from real product
-            proportions or colors; shoppers should check product details before
-            purchasing.
+            files and prompts. Service outages can delay physical deletion. The
+            selected AI provider has separate retention rules. Usage totals
+            remain available without the photo. AI previews may differ from real
+            product proportions or colors; shoppers should check product details
+            before purchasing.
           </s-paragraph>
+          <s-paragraph>
+            Review your store’s retained shopper submissions, selected products,
+            consent and temporary images in request history. Request content
+            becomes inaccessible at expiry; this view does not extend retention.
+          </s-paragraph>
+          <s-link href="/app/requests">Review preview requests</s-link>
           <s-link href="/app/support">
             Ask about privacy and data handling
           </s-link>

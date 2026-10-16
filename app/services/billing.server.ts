@@ -263,7 +263,87 @@ function decimalCents(amount: string): number {
   return cents;
 }
 
-function noChargeTestShop(domain?: string): boolean {
+const developmentShopProof = Symbol("verified Shopify development shop");
+type VerifiedDevelopmentShop = {
+  readonly domain: string;
+  readonly [developmentShopProof]: true;
+};
+type AdminGraphql = (query: string) => Promise<Response>;
+export const BILLING_SHOP_QUERY = `query SceneBillingShop {
+  shop { id myshopifyDomain plan { partnerDevelopment } }
+}`;
+
+/** Verify fresh Shopify identity, never a request flag or remembered plan name. */
+export async function verifyDevelopmentBillingShop(
+  shopGid: string,
+  domain: string,
+  graphql?: AdminGraphql,
+): Promise<VerifiedDevelopmentShop> {
+  const normalized = validShopDomain(domain);
+  if (!/^gid:\/\/shopify\/Shop\/\d+$/.test(shopGid))
+    throw new BillingConfigurationError(
+      "The authenticated Shopify shop ID is missing.",
+    );
+  try {
+    if (!graphql) {
+      const { unauthenticated } = await import("../shopify.server");
+      const { admin } = await unauthenticated.admin(normalized);
+      graphql = (query) => admin.graphql(query);
+    }
+    const response = await graphql(BILLING_SHOP_QUERY);
+    const body = record(await response.json());
+    const data = record(body?.data);
+    const shop = record(data?.shop);
+    const plan = record(shop?.plan);
+    if (
+      !response.ok ||
+      !body ||
+      (body.errors !== undefined &&
+        (!Array.isArray(body.errors) || body.errors.length > 0)) ||
+      shop?.id !== shopGid ||
+      shop?.myshopifyDomain !== normalized ||
+      plan?.partnerDevelopment !== true
+    ) {
+      throw new BillingUnavailableError(
+        "The no-charge subscription requires a verified Shopify development store.",
+      );
+    }
+    return { domain: normalized, [developmentShopProof]: true };
+  } catch {
+    throw new BillingUnavailableError(
+      "Shopify could not verify this no-charge development-store subscription. Please retry.",
+    );
+  }
+}
+
+function allSubscriptionPricesAreZero(
+  subscription: PartnerSubscription,
+): boolean {
+  return (
+    subscription.items.length > 0 &&
+    subscription.items.every(({ price }) =>
+      price.__typename === "FlatRatePrice"
+        ? decimalCents(price.amount) === 0
+        : price.tiers.length > 0 &&
+          price.tiers.every(
+            (tier) =>
+              decimalCents(tier.amount) === 0 &&
+              decimalCents(tier.amountPerUnit) === 0,
+          ),
+    )
+  );
+}
+
+function noChargeTestShop(
+  domain?: string,
+  verified?: VerifiedDevelopmentShop,
+): boolean {
+  if (
+    domain &&
+    verified?.[developmentShopProof] === true &&
+    verified.domain === domain
+  )
+    return true;
   if (
     process.env.NODE_ENV === "production" ||
     process.env.SHOPIFY_NO_CHARGE_TESTING !== "true" ||
@@ -282,9 +362,14 @@ export function validateSubscriptionPrices(
   planKey: string,
   recurringHandle: string,
   domain?: string,
+  developmentShop?: VerifiedDevelopmentShop,
 ): "graduated_images" | "fixed_extra_cost_v1" {
   const plan = getPlan(planKey);
-  const testShop = noChargeTestShop(domain);
+  // Shopify's development-store contract zeros both recurring and usage prices.
+  // Mixed prices are never interpreted as a no-charge test contract.
+  const testShop =
+    allSubscriptionPricesAreZero(subscription) &&
+    noChargeTestShop(domain, developmentShop);
   // activeSubscription.items is the current contract. Price.active only marks
   // whether a catalog price was replaced; it does not cancel that contract.
   // https://shopify.dev/docs/api/partner/2026-07/interfaces/Price#field-active
@@ -374,6 +459,7 @@ export function subscriptionPatch(
   handles: Record<string, string>,
   now = new Date(),
   domain?: string,
+  developmentShop?: VerifiedDevelopmentShop,
 ): SubscriptionPatch {
   if (!subscription)
     return {
@@ -396,6 +482,7 @@ export function subscriptionPatch(
     planKey,
     matches[0][1],
     domain,
+    developmentShop,
   );
   let start: Date, end: Date;
   if (!subscription.currentBillingCycle) {
@@ -581,6 +668,7 @@ async function refreshSubscription(
   domain: string,
   review?: OperatorRecheckContext,
   fetcher: typeof fetch = fetch,
+  developmentGraphql?: AdminGraphql,
 ): Promise<SubscriptionRefresh> {
   const normalized = validShopDomain(domain);
   const { default: db } = await import("../db.server");
@@ -601,6 +689,22 @@ async function refreshSubscription(
       shop.shopifyShopId,
       fetcher,
     );
+    const handles = configuredPlanHandles();
+    const hasPaidPlan = subscription?.items.some((item) =>
+      Object.entries(handles).some(
+        ([key, handle]) => key !== "trial" && handle === item.handle,
+      ),
+    );
+    // Repeat this check on every refresh. A development store that becomes a
+    // merchant store cannot retain free paid-plan access from cached identity.
+    const developmentShop =
+      subscription && hasPaidPlan && allSubscriptionPricesAreZero(subscription)
+        ? await verifyDevelopmentBillingShop(
+            shop.shopifyShopId,
+            normalized,
+            developmentGraphql,
+          )
+        : undefined;
     return await db.$transaction(async (tx) => {
       const current = await tx.shop.findUniqueOrThrow({
         where: { id: shop.id },
@@ -640,9 +744,10 @@ async function refreshSubscription(
             period && (period.succeeded > 0 || period.reserved > 0),
           ),
         },
-        configuredPlanHandles(),
+        handles,
         new Date(),
         normalized,
+        developmentShop,
       );
       let newlyHeldPending = 0,
         newlyHeldInFlight = 0;
@@ -778,7 +883,7 @@ export async function recheckSubscriptionForOperator(
   shopId: string,
   actor: string,
   reason: string,
-  options: { fetcher?: typeof fetch } = {},
+  options: { fetcher?: typeof fetch; developmentGraphql?: AdminGraphql } = {},
 ): Promise<OperatorBillingRecheckResult> {
   if (process.env.DEMO_MODE === "true") {
     throw new BillingConfigurationError(
@@ -807,6 +912,7 @@ export async function recheckSubscriptionForOperator(
       shop.domain,
       review,
       options.fetcher,
+      options.developmentGraphql,
     );
     if (!refreshed.auditId) {
       throw new BillingUnavailableError(
