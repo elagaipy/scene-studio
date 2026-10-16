@@ -1,4 +1,39 @@
 {$APP_DOMAIN} {
   encode zstd gzip
-  reverse_proxy web:3000
+
+  @reviewFiles {
+    method GET HEAD
+    path /review/walkthrough-20261016/ /review/walkthrough-20261016/index.html /review/walkthrough-20261016/walkthrough.webm /review/walkthrough-20261016/captions.vtt /review/walkthrough-20261016/capture-provenance.json
+  }
+  @reviewHtml path /review/walkthrough-20261016/ /review/walkthrough-20261016/index.html
+  @reviewVideo path /review/walkthrough-20261016/walkthrough.webm
+  @reviewCaptions path /review/walkthrough-20261016/captions.vtt
+  @reviewProvenance path /review/walkthrough-20261016/capture-provenance.json
+
+  route {
+    redir /review/walkthrough-20261016 /review/walkthrough-20261016/ 308
+    handle @reviewFiles {
+      route {
+        header {
+          X-Robots-Tag "noindex, nofollow, noarchive"
+          X-Content-Type-Options "nosniff"
+          Referrer-Policy "no-referrer"
+          Cache-Control "public, max-age=3600"
+        }
+        header @reviewHtml >Content-Type "text/html; charset=utf-8"
+        header @reviewVideo >Content-Type "video/webm"
+        header @reviewCaptions >Content-Type "text/vtt; charset=utf-8"
+        header @reviewProvenance >Content-Type "application/json"
+        uri strip_prefix /review/walkthrough-20261016
+        root * /config/review-public/walkthrough-20261016
+        file_server
+      }
+    }
+    handle /review/walkthrough-20261016/* {
+      respond "Not found" 404
+    }
+    handle {
+      reverse_proxy web:3000
+    }
+  }
 }
