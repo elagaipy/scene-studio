@@ -29,7 +29,7 @@ export default function Overview() {
   const { shop, period, plan, usage, jobs, stats, demo, access } =
     useLoaderData<typeof loader>();
   return (
-    <s-page heading="Overview" inlineSize="large">
+    <s-page heading="Overview" inlineSize="base">
       <s-button slot="primary-action" variant="primary" href="/app/studio">
         Try a scene preview
       </s-button>

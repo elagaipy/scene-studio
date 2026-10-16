@@ -252,7 +252,7 @@ export default function Usage() {
           </s-stack>
         </Form>
       </s-section>
-      <s-section slot="aside" heading="How images are counted">
+      <s-section heading="How images are counted">
         <s-stack direction="block" gap="base">
           <s-paragraph>
             Each successful generated image counts as one image. Shopper
