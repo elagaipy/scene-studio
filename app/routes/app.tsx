@@ -7,7 +7,6 @@ import {
 } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { AppProvider } from "@shopify/shopify-app-react-router/react";
-import { NavMenu } from "@shopify/app-bridge-react";
 
 import { requireMerchant } from "../services/access.server";
 
@@ -76,16 +75,16 @@ export default function App() {
   const content = (
     <>
       {!demo && (
-        <NavMenu>
-          <a href="/app" rel="home">
+        <s-app-nav>
+          <s-link href="/app" {...{ rel: "home" }}>
             Overview
-          </a>
-          <a href="/app/studio">Preview studio</a>
-          <a href="/app/usage">Image usage</a>
-          <a href="/app/plans">Plans</a>
-          <a href="/app/settings">Controls</a>
-          <a href="/app/support">Support</a>
-        </NavMenu>
+          </s-link>
+          <s-link href="/app/studio">Preview studio</s-link>
+          <s-link href="/app/usage">Image usage</s-link>
+          <s-link href="/app/plans">Plans</s-link>
+          <s-link href="/app/settings">Controls</s-link>
+          <s-link href="/app/support">Support</s-link>
+        </s-app-nav>
       )}
       {demo && (
         <div className="ss-app-shell">

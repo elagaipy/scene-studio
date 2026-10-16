@@ -2,6 +2,7 @@ import type { LoaderFunctionArgs } from "react-router";
 import { useLoaderData } from "react-router";
 import { requireMerchant } from "../services/access.server";
 import { getMerchantDashboard } from "../services/core.server";
+import { StorefrontSetup } from "../components/storefront-setup";
 import {
   count,
   dashboardLinks,
@@ -51,7 +52,7 @@ export default function Overview() {
             <StatusBadge status={shop.status} />
             <s-badge>{plan.name} plan</s-badge>
             <s-badge tone={shop.widgetEnabled ? "success" : "neutral"}>
-              Widget {shop.widgetEnabled ? "enabled" : "off"}
+              Shopper generation {shop.widgetEnabled ? "on" : "off"}
             </s-badge>
           </s-stack>
         </s-stack>
@@ -147,22 +148,17 @@ export default function Overview() {
           />
         )}
       </s-section>
-      <s-section slot="aside" heading="Storefront setup">
-        <s-stack direction="block" gap="base">
-          <s-paragraph>
-            Let shoppers style their table with products from your store,
-            preview a scene, and add their selection to the cart.
-          </s-paragraph>
-          <s-unordered-list>
-            <s-list-item>Choose your image limit and budget.</s-list-item>
-            <s-list-item>Enable generation in widget settings.</s-list-item>
-            <s-list-item>
-              Add the Scene Studio app block in your theme editor.
-            </s-list-item>
-          </s-unordered-list>
-          <s-button href="/app/settings">Finish setup</s-button>
-        </s-stack>
-      </s-section>
+      <StorefrontSetup
+        key={shop.id}
+        shopId={shop.id}
+        demo={demo}
+        widgetEnabled={shop.widgetEnabled}
+        accountReady={
+          shop.status === "active" &&
+          (Boolean(access.assignment) ||
+            ["active", "trial"].includes(shop.subscriptionStatus))
+        }
+      />
       <s-section slot="aside" heading="Spend controls">
         <s-stack direction="block" gap="base">
           <s-paragraph>

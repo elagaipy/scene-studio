@@ -1,5 +1,11 @@
-import { useState } from "react";
-import { data, Form, useActionData, useLoaderData } from "react-router";
+import { useRef, useState } from "react";
+import {
+  data,
+  Form,
+  useActionData,
+  useLoaderData,
+  useNavigation,
+} from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { requireMerchant } from "../services/access.server";
 import { assertSameOrigin } from "../services/security.server";
@@ -13,6 +19,8 @@ import {
   Notice,
   SubmitButton,
 } from "../components/dashboard-ui";
+
+import { MerchantSaveBar } from "../components/merchant-save-bar";
 
 export const links = dashboardLinks;
 export async function loader({ request }: LoaderFunctionArgs) {
@@ -32,6 +40,7 @@ export async function action({ request }: ActionFunctionArgs) {
     });
     return {
       success: "Your storefront generation setting is saved.",
+      savedControls: { widgetEnabled: form.get("widgetEnabled") === "true" },
       error: undefined,
     };
   } catch (error) {
@@ -51,15 +60,34 @@ export default function Settings() {
   const { shop, demo } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const [enabled, setEnabled] = useState(shop.widgetEnabled);
+  const formRef = useRef<HTMLFormElement>(null);
+  const navigation = useNavigation();
+  const busy = navigation.state !== "idle";
+  const dirty = enabled !== shop.widgetEnabled;
+  const [settledResult, setSettledResult] = useState(result);
+  if (result !== settledResult) {
+    // Adjust before rendering a new action result, not on loader revalidation.
+    // Failed actions keep the edited value and save bar intact.
+    setSettledResult(result);
+    if (result?.success) setEnabled(result.savedControls.widgetEnabled);
+  }
   return (
     <s-page heading="Widget settings">
+      <MerchantSaveBar
+        id="storefront-settings-save-bar"
+        enabled={!demo}
+        dirty={dirty}
+        formRef={formRef}
+        onDiscard={() => setEnabled(shop.widgetEnabled)}
+      />
       <DemoBanner demo={demo} />
       <Notice error={result?.error} success={result?.success} />
       <s-section heading="Storefront generations">
-        <Form method="post" className="ss-form">
+        <Form method="post" className="ss-form" ref={formRef}>
           <input type="hidden" name="widgetEnabled" value={String(enabled)} />
           <s-checkbox
             id="widget-enabled"
+            {...(busy ? { disabled: true } : {})}
             label="Enable image generation for shoppers"
             details="Allow your installed Scene Studio theme block to request previews. Your image and budget limits always apply."
             {...(enabled ? { checked: true } : {})}
@@ -70,7 +98,7 @@ export default function Settings() {
             you add its app block in your theme editor.
           </s-paragraph>
           <s-stack direction="inline" gap="base">
-            <SubmitButton>Save settings</SubmitButton>
+            {demo ? <SubmitButton>Save settings</SubmitButton> : null}
             <s-button href="/app/usage" variant="tertiary">
               Review usage limits
             </s-button>

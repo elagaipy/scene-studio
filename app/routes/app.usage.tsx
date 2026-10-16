@@ -1,5 +1,11 @@
-import { useState } from "react";
-import { data, Form, useActionData, useLoaderData } from "react-router";
+import { useRef, useState } from "react";
+import {
+  data,
+  Form,
+  useActionData,
+  useLoaderData,
+  useNavigation,
+} from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { requireMerchant } from "../services/access.server";
 import { assertSameOrigin } from "../services/security.server";
@@ -23,6 +29,8 @@ import {
   SubmitButton,
   SubscriptionBanner,
 } from "../components/dashboard-ui";
+
+import { MerchantSaveBar } from "../components/merchant-save-bar";
 
 export const links = dashboardLinks;
 export async function loader({ request }: LoaderFunctionArgs) {
@@ -59,6 +67,11 @@ export async function action({ request }: ActionFunctionArgs) {
     });
     return {
       success: "Your image limit and extra usage budget are saved.",
+      savedControls: {
+        imageLimit: Number(imageText),
+        budgetCents: Math.round(Number(budgetText) * 100),
+        overageEnabled: form.get("overageEnabled") === "true",
+      },
       error: undefined,
       errors: {} as typeof errors,
     };
@@ -83,8 +96,38 @@ export default function Usage() {
   const [imageLimit, setImageLimit] = useState(String(shop.imageLimit));
   const [budget, setBudget] = useState((shop.budgetCents / 100).toFixed(2));
   const [overage, setOverage] = useState(shop.overageEnabled);
+  const formRef = useRef<HTMLFormElement>(null);
+  const navigation = useNavigation();
+  const busy = navigation.state !== "idle";
+  const dirty =
+    imageLimit !== String(shop.imageLimit) ||
+    budget !== (shop.budgetCents / 100).toFixed(2) ||
+    overage !== shop.overageEnabled;
+  const discard = () => {
+    setImageLimit(String(shop.imageLimit));
+    setBudget((shop.budgetCents / 100).toFixed(2));
+    setOverage(shop.overageEnabled);
+  };
+  const [settledResult, setSettledResult] = useState(result);
+  if (result !== settledResult) {
+    // Reconcile only a new successful action, including normalized USD.
+    // Loader revalidation and failed actions preserve the edited fields.
+    setSettledResult(result);
+    if (result?.success) {
+      setImageLimit(String(result.savedControls.imageLimit));
+      setBudget((result.savedControls.budgetCents / 100).toFixed(2));
+      setOverage(result.savedControls.overageEnabled);
+    }
+  }
   return (
     <s-page heading="Usage and limits" inlineSize="large">
+      <MerchantSaveBar
+        id="usage-limits-save-bar"
+        enabled={!demo}
+        dirty={dirty}
+        formRef={formRef}
+        onDiscard={discard}
+      />
       <s-button slot="secondary-actions" href="/app/plans">
         Compare plans
       </s-button>
@@ -149,12 +192,13 @@ export default function Usage() {
         </s-stack>
       </s-section>
       <s-section heading="Generation controls">
-        <Form method="post" className="ss-form">
+        <Form method="post" className="ss-form" ref={formRef}>
           <input type="hidden" name="imageLimit" value={imageLimit} />
           <input type="hidden" name="budget" value={budget} />
           <input type="hidden" name="overageEnabled" value={String(overage)} />
           <s-number-field
             id="image-limit"
+            {...(busy ? { disabled: true } : {})}
             label={
               access.assignment
                 ? "Maximum images per allowance period"
@@ -177,7 +221,7 @@ export default function Usage() {
             </s-paragraph>
           ) : null}
           <s-number-field
-            disabled={Boolean(access.assignment)}
+            {...(busy || access.assignment ? { disabled: true } : {})}
             id="usage-budget"
             label="Extra usage budget"
             value={budget}
@@ -193,7 +237,7 @@ export default function Usage() {
             required
           />
           <s-checkbox
-            disabled={Boolean(access.assignment)}
+            {...(busy || access.assignment ? { disabled: true } : {})}
             id="allow-overage"
             label="Allow extra images after the included allowance"
             {...(overage ? { checked: true } : {})}
@@ -201,7 +245,7 @@ export default function Usage() {
             details={`Extra images cost ${money(plan.extraImageCents)} each. Your plan must support usage billing and Shopify approval is required.`}
           />
           <s-stack direction="inline" gap="base">
-            <SubmitButton>Save limits</SubmitButton>
+            {demo ? <SubmitButton>Save limits</SubmitButton> : null}
             <s-button href="/app" variant="tertiary">
               Back to overview
             </s-button>
