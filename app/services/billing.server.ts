@@ -78,6 +78,7 @@ type PartnerSubscription = {
   trialEndsAt: string | null;
   currentBillingCycle: { startTime: string; endTime: string } | null;
   items: { handle: string; price: PartnerPrice }[];
+  pendingUpdate?: { billingPeriod: string; items: { handle: string }[] } | null;
 };
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -198,6 +199,29 @@ export function decodeActiveSubscription(
       "Unsupported Shopify subscription price.",
     );
   });
+  const rawPending = subscription.pendingUpdate;
+  let pendingUpdate: PartnerSubscription["pendingUpdate"] = null;
+  if (rawPending !== undefined && rawPending !== null) {
+    const pending = record(rawPending);
+    if (
+      !pending ||
+      typeof pending.billingPeriod !== "string" ||
+      !Array.isArray(pending.items)
+    ) {
+      throw new BillingUnavailableError("Invalid Shopify pending plan change.");
+    }
+    const pendingItems = pending.items.map((value) => {
+      const item = record(value);
+      if (!item || typeof item.handle !== "string" || !item.handle) {
+        throw new BillingUnavailableError("Invalid Shopify pending plan item.");
+      }
+      return { handle: item.handle };
+    });
+    pendingUpdate = {
+      billingPeriod: pending.billingPeriod,
+      items: pendingItems,
+    };
+  }
   return {
     billingPeriod: subscription.billingPeriod,
     cancelAtEndOfCycle: subscription.cancelAtEndOfCycle,
@@ -209,6 +233,74 @@ export function decodeActiveSubscription(
         }
       : null,
     items,
+    pendingUpdate,
+  };
+}
+
+/** Display-only details from the verified contract; never an entitlement source. */
+export type VerifiedSubscriptionDetails = {
+  selectedPlanKey: string;
+  trialEndsAt: string | null;
+  currentBillingCycle: { startTime: string; endTime: string } | null;
+  cancelAtEndOfCycle: boolean;
+  scheduledPlanKey: string | null;
+  scheduledEffectiveAt: string | null;
+};
+
+function configuredItemPlan(
+  items: { handle: string }[],
+  handles: Record<string, string>,
+): string | null {
+  const matches = Object.entries(handles).filter(([, handle]) =>
+    items.some((item) => item.handle === handle),
+  );
+  return matches.length === 1 && Object.hasOwn(PLANS, matches[0][0])
+    ? matches[0][0]
+    : null;
+}
+
+/** Call only after subscriptionPatch validates the current contract and dates. */
+function verifiedSubscriptionDetails(
+  subscription: PartnerSubscription | null,
+  handles: Record<string, string>,
+): VerifiedSubscriptionDetails | null {
+  if (!subscription) return null;
+  const selectedPlanKey = configuredItemPlan(subscription.items, handles);
+  if (!selectedPlanKey)
+    throw new BillingConfigurationError(
+      "The verified Shopify plan is unknown.",
+    );
+  const currentBillingCycle = subscription.currentBillingCycle
+    ? {
+        startTime: new Date(
+          subscription.currentBillingCycle.startTime,
+        ).toISOString(),
+        endTime: new Date(
+          subscription.currentBillingCycle.endTime,
+        ).toISOString(),
+      }
+    : null;
+  // Unknown future plans do not affect a valid current entitlement. Only show a
+  // named scheduled plan when its monthly item handles identify one known plan.
+  const pending = subscription.pendingUpdate;
+  const scheduledPlanKey =
+    pending?.billingPeriod === "EVERY_30_DAYS" &&
+    new Set(pending.items.map((item) => item.handle)).size ===
+      pending.items.length
+      ? configuredItemPlan(pending.items, handles)
+      : null;
+  return {
+    selectedPlanKey,
+    trialEndsAt: currentBillingCycle
+      ? null
+      : new Date(subscription.trialEndsAt!).toISOString(),
+    currentBillingCycle,
+    cancelAtEndOfCycle: subscription.cancelAtEndOfCycle,
+    scheduledPlanKey,
+    scheduledEffectiveAt:
+      scheduledPlanKey && currentBillingCycle
+        ? currentBillingCycle.endTime
+        : null,
   };
 }
 
@@ -263,22 +355,22 @@ function decimalCents(amount: string): number {
   return cents;
 }
 
-const developmentShopProof = Symbol("verified Shopify development shop");
-type VerifiedDevelopmentShop = {
+const billingShopProof = Symbol("verified Shopify billing identity");
+type VerifiedBillingShop = {
   readonly domain: string;
-  readonly [developmentShopProof]: true;
+  readonly [billingShopProof]: true;
 };
 type AdminGraphql = (query: string) => Promise<Response>;
 export const BILLING_SHOP_QUERY = `query SceneBillingShop {
-  shop { id myshopifyDomain plan { partnerDevelopment } }
+  shop { id myshopifyDomain }
 }`;
 
 /** Verify fresh Shopify identity, never a request flag or remembered plan name. */
-export async function verifyDevelopmentBillingShop(
+export async function verifyBillingShopIdentity(
   shopGid: string,
   domain: string,
   graphql?: AdminGraphql,
-): Promise<VerifiedDevelopmentShop> {
+): Promise<VerifiedBillingShop> {
   const normalized = validShopDomain(domain);
   if (!/^gid:\/\/shopify\/Shop\/\d+$/.test(shopGid))
     throw new BillingConfigurationError(
@@ -294,24 +386,22 @@ export async function verifyDevelopmentBillingShop(
     const body = record(await response.json());
     const data = record(body?.data);
     const shop = record(data?.shop);
-    const plan = record(shop?.plan);
     if (
       !response.ok ||
       !body ||
       (body.errors !== undefined &&
         (!Array.isArray(body.errors) || body.errors.length > 0)) ||
       shop?.id !== shopGid ||
-      shop?.myshopifyDomain !== normalized ||
-      plan?.partnerDevelopment !== true
+      shop?.myshopifyDomain !== normalized
     ) {
       throw new BillingUnavailableError(
-        "The no-charge subscription requires a verified Shopify development store.",
+        "The no-charge subscription requires a matching authenticated Shopify shop identity.",
       );
     }
-    return { domain: normalized, [developmentShopProof]: true };
+    return { domain: normalized, [billingShopProof]: true };
   } catch {
     throw new BillingUnavailableError(
-      "Shopify could not verify this no-charge development-store subscription. Please retry.",
+      "Shopify could not verify this shop's billing identity. Please retry.",
     );
   }
 }
@@ -334,13 +424,13 @@ function allSubscriptionPricesAreZero(
   );
 }
 
-function noChargeTestShop(
+function permitsNoChargeContract(
   domain?: string,
-  verified?: VerifiedDevelopmentShop,
+  verified?: VerifiedBillingShop,
 ): boolean {
   if (
     domain &&
-    verified?.[developmentShopProof] === true &&
+    verified?.[billingShopProof] === true &&
     verified.domain === domain
   )
     return true;
@@ -362,14 +452,16 @@ export function validateSubscriptionPrices(
   planKey: string,
   recurringHandle: string,
   domain?: string,
-  developmentShop?: VerifiedDevelopmentShop,
+  billingShop?: VerifiedBillingShop,
 ): "graduated_images" | "fixed_extra_cost_v1" {
   const plan = getPlan(planKey);
-  // Shopify's development-store contract zeros both recurring and usage prices.
-  // Mixed prices are never interpreted as a no-charge test contract.
-  const testShop =
+  // Shopify authorizes no-charge plans for development stores AND app reviewers.
+  // Its canonical Partner contract, not the Admin partnerDevelopment flag,
+  // defines the effective prices. Mixed prices never qualify for this case.
+  // https://shopify.dev/docs/apps/launch/billing/shopify-app-pricing#find-no-charge-subscriptions
+  const noChargeContract =
     allSubscriptionPricesAreZero(subscription) &&
-    noChargeTestShop(domain, developmentShop);
+    permitsNoChargeContract(domain, billingShop);
   // activeSubscription.items is the current contract. Price.active only marks
   // whether a catalog price was replaced; it does not cancel that contract.
   // https://shopify.dev/docs/api/partner/2026-07/interfaces/Price#field-active
@@ -384,7 +476,8 @@ export function validateSubscriptionPrices(
     !recurring ||
     recurring.price.__typename !== "FlatRatePrice" ||
     recurring.price.currency !== "USD" ||
-    decimalCents(recurring.price.amount) !== (testShop ? 0 : plan.monthlyCents)
+    decimalCents(recurring.price.amount) !==
+      (noChargeContract ? 0 : plan.monthlyCents)
   ) {
     throw new BillingConfigurationError(
       "The Shopify recurring price differs from the configured USD plan.",
@@ -413,7 +506,7 @@ export function validateSubscriptionPrices(
       fixedMeter.price.tiers[0].upTo !== null ||
       decimalCents(fixedMeter.price.tiers[0].amount) !== 0 ||
       decimalCents(fixedMeter.price.tiers[0].amountPerUnit) !==
-        (testShop ? 0 : 100)
+        (noChargeContract ? 0 : 100)
     ) {
       throw new BillingConfigurationError(
         "The fixed extra-image meter must be enabled and match exactly USD 1 per unit with no base fee or included meter units.",
@@ -444,7 +537,7 @@ export function validateSubscriptionPrices(
     overage.upTo !== null ||
     decimalCents(overage.amount) !== 0 ||
     decimalCents(overage.amountPerUnit) !==
-      (testShop ? 0 : plan.extraImageCents)
+      (noChargeContract ? 0 : plan.extraImageCents)
   ) {
     throw new BillingConfigurationError(
       "The Shopify included image allowance or overage price differs from this app's budget configuration.",
@@ -459,14 +552,15 @@ export function subscriptionPatch(
   handles: Record<string, string>,
   now = new Date(),
   domain?: string,
-  developmentShop?: VerifiedDevelopmentShop,
+  billingShop?: VerifiedBillingShop,
 ): SubscriptionPatch {
   if (!subscription)
     return {
       planKey: current.planKey,
       subscriptionStatus: "cancelled",
       subscriptionSyncedAt: now,
-      widgetEnabled: false,
+      // Billing status gates paid access. Keep the merchant's widget preference
+      // so a free custom allowance or later approved plan is not disabled.
     };
   const matches = Object.entries(handles).filter(([, handle]) =>
     subscription.items.some((item) => item.handle === handle),
@@ -482,7 +576,7 @@ export function subscriptionPatch(
     planKey,
     matches[0][1],
     domain,
-    developmentShop,
+    billingShop,
   );
   let start: Date, end: Date;
   if (!subscription.currentBillingCycle) {
@@ -624,6 +718,7 @@ export async function fetchActiveSubscription(
 type OperatorRecheckContext = { actor: string; reason: string };
 type SubscriptionRefresh = {
   shop: Shop;
+  subscription: VerifiedSubscriptionDetails | null;
   auditId: string | null;
   heldBillingEvents: number;
 };
@@ -668,7 +763,7 @@ async function refreshSubscription(
   domain: string,
   review?: OperatorRecheckContext,
   fetcher: typeof fetch = fetch,
-  developmentGraphql?: AdminGraphql,
+  identityGraphql?: AdminGraphql,
 ): Promise<SubscriptionRefresh> {
   const normalized = validShopDomain(domain);
   const { default: db } = await import("../db.server");
@@ -695,14 +790,17 @@ async function refreshSubscription(
         ([key, handle]) => key !== "trial" && handle === item.handle,
       ),
     );
-    // Repeat this check on every refresh. A development store that becomes a
-    // merchant store cannot retain free paid-plan access from cached identity.
-    const developmentShop =
+    // Contract terms come only from a fresh server-side Partner API response
+    // for the configured app and this authenticated shop GID. Request hints or
+    // store classification never authorize a no-charge plan. Repeat matching
+    // Admin identity verification when the canonical contract is wholly zero;
+    // ordinary paid terms are still checked exactly on every refresh.
+    const billingShop =
       subscription && hasPaidPlan && allSubscriptionPricesAreZero(subscription)
-        ? await verifyDevelopmentBillingShop(
+        ? await verifyBillingShopIdentity(
             shop.shopifyShopId,
             normalized,
-            developmentGraphql,
+            identityGraphql,
           )
         : undefined;
     return await db.$transaction(async (tx) => {
@@ -747,8 +845,25 @@ async function refreshSubscription(
         handles,
         new Date(),
         normalized,
-        developmentShop,
+        billingShop,
       );
+      if (data.imageLimit !== undefined) {
+        // A Shopify plan is still verified while a free allowance supplies
+        // access. Preserve that allowance's shared merchant safety limit.
+        // Assignment changes use the same Shop lock, so this lookup and the
+        // plan update cannot race an operator activation or revocation.
+        const allowanceAt = new Date();
+        const allowance = await tx.customPlanAssignment.findFirst({
+          where: {
+            shopId: current.id,
+            status: "active",
+            startsAt: { lte: allowanceAt },
+            endsAt: { gt: allowanceAt },
+          },
+          select: { id: true },
+        });
+        if (allowance) delete data.imageLimit;
+      }
       let newlyHeldPending = 0,
         newlyHeldInFlight = 0;
       if (data.subscriptionStatus === "reconciliation_required" && period) {
@@ -846,7 +961,12 @@ async function refreshSubscription(
               },
             })
           : null;
-      return { shop: updated, auditId: audit?.id ?? null, heldBillingEvents };
+      return {
+        shop: updated,
+        subscription: verifiedSubscriptionDetails(subscription, handles),
+        auditId: audit?.id ?? null,
+        heldBillingEvents,
+      };
     });
   } catch (error) {
     // Invalidate only the version this refresh checked. A delayed failure must
@@ -863,11 +983,29 @@ async function refreshSubscription(
   }
 }
 
+export async function syncSubscriptionWithDetails(
+  shopId: string,
+  domain: string,
+  options: {
+    fetcher?: typeof fetch;
+    identityGraphql?: AdminGraphql;
+  } = {},
+): Promise<{ shop: Shop; subscription: VerifiedSubscriptionDetails | null }> {
+  const refreshed = await refreshSubscription(
+    shopId,
+    domain,
+    undefined,
+    options.fetcher,
+    options.identityGraphql,
+  );
+  return { shop: refreshed.shop, subscription: refreshed.subscription };
+}
+
 export async function syncSubscription(
   shopId: string,
   domain: string,
 ): Promise<Shop> {
-  return (await refreshSubscription(shopId, domain)).shop;
+  return (await syncSubscriptionWithDetails(shopId, domain)).shop;
 }
 
 export type OperatorBillingRecheckResult = {
@@ -883,7 +1021,7 @@ export async function recheckSubscriptionForOperator(
   shopId: string,
   actor: string,
   reason: string,
-  options: { fetcher?: typeof fetch; developmentGraphql?: AdminGraphql } = {},
+  options: { fetcher?: typeof fetch; identityGraphql?: AdminGraphql } = {},
 ): Promise<OperatorBillingRecheckResult> {
   if (process.env.DEMO_MODE === "true") {
     throw new BillingConfigurationError(
@@ -912,7 +1050,7 @@ export async function recheckSubscriptionForOperator(
       shop.domain,
       review,
       options.fetcher,
-      options.developmentGraphql,
+      options.identityGraphql,
     );
     if (!refreshed.auditId) {
       throw new BillingUnavailableError(

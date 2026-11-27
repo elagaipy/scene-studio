@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
-import { pricingUrl } from "../app/services/billing.server";
+import {
+  pricingUrl,
+  type VerifiedSubscriptionDetails,
+} from "../app/services/billing.server";
 import {
   loadPlansBilling,
   planStatusPresentation,
@@ -8,6 +11,32 @@ import {
 
 const shop = { id: "test-shop", domain: "test-shop.myshopify.com" };
 const trial = { key: "trial", name: "Trial" };
+function checkedSubscription(
+  subscriptionStatus: string,
+  selectedPlanKey = "growth",
+): {
+  shop: { subscriptionStatus: string };
+  subscription: VerifiedSubscriptionDetails | null;
+} {
+  return {
+    shop: { subscriptionStatus },
+    subscription: ["active", "trial", "reconciliation_required"].includes(
+      subscriptionStatus,
+    )
+      ? {
+          selectedPlanKey,
+          trialEndsAt: null,
+          currentBillingCycle: {
+            startTime: "2026-11-01T00:00:00.000Z",
+            endTime: "2026-12-01T00:00:00.000Z",
+          },
+          cancelAtEndOfCycle: false,
+          scheduledPlanKey: null,
+          scheduledEffectiveAt: null,
+        }
+      : null,
+  };
+}
 const originalPricingEnabled = process.env.SHOPIFY_PRICING_ENABLED;
 beforeEach(() => {
   process.env.SHOPIFY_PRICING_ENABLED = "true";
@@ -27,9 +56,9 @@ test("Shopify plan selection stays closed until pricing is explicitly configured
       pricingUrl: () => {
         throw new Error("Do not construct a link before plans are ready");
       },
-      syncSubscription: async () => {
+      syncSubscriptionWithDetails: async () => {
         checked = true;
-        return { subscriptionStatus: "cancelled" };
+        return checkedSubscription("cancelled");
       },
     });
     assert.equal(checked, true);
@@ -58,7 +87,7 @@ test("a failed subscription check preserves configured Shopify navigation withou
   try {
     const result = await loadPlansBilling(shop, false, {
       pricingUrl,
-      syncSubscription: async (id, domain) => {
+      syncSubscriptionWithDetails: async (id, domain) => {
         assert.equal(id, shop.id);
         assert.equal(domain, shop.domain);
         checked++;
@@ -102,9 +131,9 @@ test("missing and invalid app handles never create a plan-selection link, but st
       let checked = false;
       const result = await loadPlansBilling(shop, false, {
         pricingUrl,
-        syncSubscription: async () => {
+        syncSubscriptionWithDetails: async () => {
           checked = true;
-          return { subscriptionStatus: "active" };
+          return checkedSubscription("active");
         },
       });
       assert.equal(checked, true);
@@ -130,7 +159,8 @@ test("cancelled, unknown and held subscriptions never mark the stored Trial as c
     const result = await loadPlansBilling(shop, false, {
       pricingUrl: () =>
         "https://admin.shopify.com/store/test-shop/charges/scene-studio/pricing_plans",
-      syncSubscription: async () => ({ subscriptionStatus }),
+      syncSubscriptionWithDetails: async () =>
+        checkedSubscription(subscriptionStatus),
     });
     const presentation = planStatusPresentation(
       result.subscriptionState,
@@ -148,9 +178,9 @@ test("a successful retry restores current-plan presentation only after Shopify v
   const dependencies = {
     pricingUrl: () =>
       "https://admin.shopify.com/store/test-shop/charges/scene-studio/pricing_plans",
-    syncSubscription: async () => {
+    syncSubscriptionWithDetails: async () => {
       if (!healthy) throw new Error("Unavailable");
-      return { subscriptionStatus: "active" };
+      return checkedSubscription("active");
     },
   };
   const failed = await loadPlansBilling(shop, false, dependencies);
@@ -174,7 +204,7 @@ test("local plan preview does not contact Shopify or imply approved billing", as
   };
   const result = await loadPlansBilling(shop, true, {
     pricingUrl: unexpected,
-    syncSubscription: unexpected,
+    syncSubscriptionWithDetails: unexpected,
   });
   assert.equal(result.billingUrl, null);
   assert.equal(result.billingMessage, undefined);
@@ -184,8 +214,9 @@ test("local plan preview does not contact Shopify or imply approved billing", as
   );
 });
 
-test("an operator allowance remains available while Shopify pricing is pending", async () => {
+test("an operator allowance remains available when Shopify billing verification fails", async () => {
   process.env.SHOPIFY_PRICING_ENABLED = "false";
+  let checks = 0;
   const result = await loadPlansBilling(
     shop,
     false,
@@ -193,45 +224,84 @@ test("an operator allowance remains available while Shopify pricing is pending",
       pricingUrl: () => {
         throw new Error("Pricing is not configured");
       },
-      syncSubscription: async () => {
-        throw new Error(
-          "Complimentary access must not require Shopify billing",
-        );
+      syncSubscriptionWithDetails: async () => {
+        checks++;
+        throw new Error("Private Partner response must not reach the page");
       },
     },
     true,
   );
-  assert.equal(result.subscriptionState, "complimentary");
+  assert.equal(checks, 1);
+  assert.equal(result.subscriptionState, "unverified");
+  assert.equal(result.effectiveAccessComplimentary, true);
+  assert.equal(result.subscription, null);
   assert.equal(result.billingUrl, null);
-  assert.doesNotMatch(result.billingMessage ?? "", /generation remains paused/);
-  assert.deepEqual(
-    planStatusPresentation(result.subscriptionState, {
-      key: "custom:example",
-      name: "Launch partner",
-    }),
-    {
-      currentPlanKey: "custom:example",
-      heading: "Launch partner",
-      badge: "Free custom allowance",
-      detail: null,
-    },
+  assert.match(
+    result.billingMessage ?? "",
+    /free custom allowance remains available/,
+  );
+  assert.doesNotMatch(
+    result.billingMessage ?? "",
+    /generation remains paused|Private Partner/,
   );
 });
 
-test("a complimentary allowance keeps configured Shopify management available without granting a paid plan", async () => {
+test("a complimentary allowance still refreshes and exposes the actual Shopify contract", async () => {
+  let checks = 0;
+  const verified = checkedSubscription("active", "scale");
   const result = await loadPlansBilling(
     shop,
     false,
     {
       pricingUrl: () =>
         "https://admin.shopify.com/store/test-shop/charges/scene-studio/pricing_plans",
-      syncSubscription: async () => {
-        throw new Error("Must not request billing for a free allowance");
+      syncSubscriptionWithDetails: async () => {
+        checks++;
+        return verified;
       },
     },
     true,
   );
-  assert.equal(result.subscriptionState, "complimentary");
+  assert.equal(checks, 1);
+  assert.equal(result.effectiveAccessComplimentary, true);
+  assert.equal(result.subscriptionState, "verified");
+  assert.deepEqual(result.subscription, verified.subscription);
+  assert.equal(result.subscription?.selectedPlanKey, "scale");
   assert.ok(result.billingUrl);
   assert.equal(result.billingMessage, undefined);
+});
+
+test("a free allowance and no Shopify contract remain distinct and do not claim paid access", async () => {
+  const result = await loadPlansBilling(
+    shop,
+    false,
+    {
+      pricingUrl: () =>
+        "https://admin.shopify.com/store/test-shop/charges/scene-studio/pricing_plans",
+      syncSubscriptionWithDetails: async () => checkedSubscription("cancelled"),
+    },
+    true,
+  );
+  assert.equal(result.effectiveAccessComplimentary, true);
+  assert.equal(result.subscriptionState, "cancelled");
+  assert.equal(result.subscription, null);
+  assert.equal(result.billingMessage, undefined);
+});
+
+test("the selected paid contract survives a separate ten-image trial entitlement", async () => {
+  const verified = checkedSubscription("trial", "starter");
+  verified.subscription = {
+    ...verified.subscription!,
+    trialEndsAt: "2026-12-05T00:00:00.000Z",
+    currentBillingCycle: null,
+  };
+  const result = await loadPlansBilling(shop, false, {
+    pricingUrl: () =>
+      "https://admin.shopify.com/store/test-shop/charges/scene-studio/pricing_plans",
+    syncSubscriptionWithDetails: async () => verified,
+  });
+  assert.equal(result.subscriptionState, "verified");
+  assert.equal(result.subscription?.selectedPlanKey, "starter");
+  assert.equal(result.subscription?.trialEndsAt, "2026-12-05T00:00:00.000Z");
+  assert.equal(result.effectiveAccessComplimentary, false);
 });

@@ -9,7 +9,8 @@ import {
   decodeActiveSubscription,
   recheckSubscriptionForOperator,
   subscriptionPatch,
-  verifyDevelopmentBillingShop,
+  syncSubscriptionWithDetails,
+  verifyBillingShopIdentity,
 } from "../app/services/billing.server";
 import { getPlan } from "../app/domain/plans";
 
@@ -450,23 +451,25 @@ function noChargeResponse(
   raw.data.activeSubscription.items[1].price.tiers![0].amountPerUnit = "0.00";
   return raw;
 }
-function developmentIdentity(partnerDevelopment: unknown = true) {
+function billingIdentity(partnerDevelopment?: unknown) {
   return {
     data: {
       shop: {
         id: "gid://shopify/Shop/789",
         myshopifyDomain: "fixed-test.myshopify.com",
-        plan: { partnerDevelopment },
+        ...(partnerDevelopment === undefined
+          ? {}
+          : { plan: { partnerDevelopment } }),
       },
     },
   };
 }
 const identityGraphql = async () =>
-  new Response(JSON.stringify(developmentIdentity()), { status: 200 });
+  new Response(JSON.stringify(billingIdentity()), { status: 200 });
 
-test("production accepts a fully zero-priced canonical contract only with fresh verified development identity", async () => {
+test("production accepts canonical no-charge contracts with matching authenticated shop identity", async () => {
   process.env.NODE_ENV = "production";
-  const verified = await verifyDevelopmentBillingShop(
+  const verified = await verifyBillingShopIdentity(
     "gid://shopify/Shop/789",
     "fixed-test.myshopify.com",
     identityGraphql,
@@ -498,7 +501,7 @@ test("production accepts a fully zero-priced canonical contract only with fresh 
       ),
     BillingConfigurationError,
   );
-  // A regular priced contract remains valid even with development identity.
+  // A regular priced contract remains valid with matching billing identity.
   assert.equal(
     subscriptionPatch(
       decodeActiveSubscription(response()),
@@ -512,9 +515,9 @@ test("production accepts a fully zero-priced canonical contract only with fresh 
   );
 });
 
-test("development proof never accepts mixed recurring and usage prices or unexpected meter semantics", async () => {
+test("verified identity never accepts mixed recurring and usage prices or unexpected meter semantics", async () => {
   process.env.NODE_ENV = "production";
-  const verified = await verifyDevelopmentBillingShop(
+  const verified = await verifyBillingShopIdentity(
     "gid://shopify/Shop/789",
     "fixed-test.myshopify.com",
     identityGraphql,
@@ -526,6 +529,16 @@ test("development proof never accepts mixed recurring and usage prices or unexpe
     (raw: ReturnType<typeof response>) => {
       raw.data.activeSubscription.items[1].price.tiers![0].amountPerUnit =
         "1.00";
+    },
+    (raw: ReturnType<typeof response>) => {
+      raw.data.activeSubscription.items[0].price.amount = "18.00";
+      raw.data.activeSubscription.items[1].price.tiers![0].amountPerUnit =
+        "1.00";
+    },
+    (raw: ReturnType<typeof response>) => {
+      raw.data.activeSubscription.items[0].price.amount = "19.00";
+      raw.data.activeSubscription.items[1].price.tiers![0].amountPerUnit =
+        "0.50";
     },
     (raw: ReturnType<typeof response>) => {
       raw.data.activeSubscription.items[1].price.currency = "EUR";
@@ -556,14 +569,12 @@ test("development proof never accepts mixed recurring and usage prices or unexpe
   }
 });
 
-test("development identity fails closed on real shops, identity mismatches, GraphQL errors and unavailable transport", async () => {
+test("billing identity fails closed on identity mismatches, GraphQL errors and unavailable transport", async () => {
   for (const body of [
-    developmentIdentity(false),
-    developmentIdentity("true"),
     {
       data: {
         shop: {
-          ...developmentIdentity().data.shop,
+          ...billingIdentity().data.shop,
           id: "gid://shopify/Shop/999",
         },
       },
@@ -571,17 +582,17 @@ test("development identity fails closed on real shops, identity mismatches, Grap
     {
       data: {
         shop: {
-          ...developmentIdentity().data.shop,
+          ...billingIdentity().data.shop,
           myshopifyDomain: "other.myshopify.com",
         },
       },
     },
-    { ...developmentIdentity(), errors: [{ message: "Denied" }] },
-    { ...developmentIdentity(), errors: {} },
+    { ...billingIdentity(), errors: [{ message: "Denied" }] },
+    { ...billingIdentity(), errors: {} },
     { data: { shop: null } },
   ]) {
     await assert.rejects(
-      verifyDevelopmentBillingShop(
+      verifyBillingShopIdentity(
         "gid://shopify/Shop/789",
         "fixed-test.myshopify.com",
         async () => new Response(JSON.stringify(body), { status: 200 }),
@@ -595,10 +606,10 @@ test("development identity fails closed on real shops, identity mismatches, Grap
       throw new Error("Network error");
     },
     async () =>
-      new Response(JSON.stringify(developmentIdentity()), { status: 401 }),
+      new Response(JSON.stringify(billingIdentity()), { status: 401 }),
   ]) {
     await assert.rejects(
-      verifyDevelopmentBillingShop(
+      verifyBillingShopIdentity(
         "gid://shopify/Shop/789",
         "fixed-test.myshopify.com",
         graphql,
@@ -608,66 +619,101 @@ test("development identity fails closed on real shops, identity mismatches, Grap
   }
 });
 
-test("production subscription refresh checks development identity again after a store converts to merchant billing", async () => {
+test("fresh Partner terms govern the transition from no-charge testing to ordinary merchant billing", async () => {
   process.env.NODE_ENV = "production";
-  const now = new Date();
-  const cycleStart = new Date(now.getTime() - 86400000);
-  const cycleEnd = new Date(now.getTime() + 28 * 86400000);
-  const shop = await db.shop.create({
-    data: {
-      domain: "fixed-test.myshopify.com",
-      name: "Fixture",
-      shopifyShopId: "gid://shopify/Shop/789",
-      status: "active",
-      planKey: "starter",
-      billingModel: "fixed_extra_cost_v1",
-      subscriptionStatus: "unknown",
-      periodStart: cycleStart,
-      periodEnd: cycleEnd,
-    },
-  });
+  const { shop, cycleStart, cycleEnd } = await displayContractFixture();
+  let contractReads = 0;
   let identityReads = 0;
   const options = {
-    fetcher: async () =>
-      new Response(
-        JSON.stringify(noChargeResponse("growth", cycleStart, cycleEnd)),
-        { status: 200 },
-      ),
-    developmentGraphql: async () => {
-      identityReads++;
+    fetcher: async () => {
+      contractReads++;
       return new Response(
-        JSON.stringify(developmentIdentity(identityReads === 1)),
+        JSON.stringify(
+          contractReads === 1
+            ? noChargeResponse("growth", cycleStart, cycleEnd)
+            : response("scale", cycleStart, cycleEnd),
+        ),
         { status: 200 },
       );
     },
+    identityGraphql: async () => {
+      identityReads++;
+      return new Response(JSON.stringify(billingIdentity(false)), {
+        status: 200,
+      });
+    },
   };
-  const verified = await recheckSubscriptionForOperator(
+  const noCharge = await syncSubscriptionWithDetails(
     shop.id,
-    "fixture-operator",
-    "Verify development subscription",
+    shop.domain,
     options,
   );
-  assert.equal(verified.outcome, "verified");
-  assert.equal(verified.shop.planKey, "growth");
-  assert.equal(verified.shop.imageLimit, 400);
+  assert.equal(noCharge.shop.planKey, "growth");
+  assert.equal(noCharge.shop.subscriptionStatus, "active");
+  assert.equal(noCharge.subscription?.selectedPlanKey, "growth");
+  const paid = await syncSubscriptionWithDetails(shop.id, shop.domain, options);
+  assert.equal(paid.shop.planKey, "scale");
+  assert.equal(paid.shop.subscriptionStatus, "active");
+  assert.equal(paid.subscription?.selectedPlanKey, "scale");
+  assert.equal(contractReads, 2);
+  assert.equal(identityReads, 1);
+});
+
+test("production refresh accepts Shopify review contracts with false or absent development classification", async () => {
+  process.env.NODE_ENV = "production";
+  const { shop, cycleStart, cycleEnd } = await displayContractFixture();
+  for (const classification of [false, undefined]) {
+    for (const planKey of ["starter", "growth", "scale"]) {
+      const result = await syncSubscriptionWithDetails(shop.id, shop.domain, {
+        fetcher: fixtureResponse(
+          noChargeResponse(planKey, cycleStart, cycleEnd),
+        ),
+        identityGraphql: async (query) => {
+          assert.doesNotMatch(query, /partnerDevelopment|plan\s*\{/);
+          return new Response(JSON.stringify(billingIdentity(classification)), {
+            status: 200,
+          });
+        },
+      });
+      assert.equal(result.shop.planKey, planKey);
+      assert.equal(result.shop.subscriptionStatus, "active");
+      assert.equal(result.subscription?.selectedPlanKey, planKey);
+      assert.equal(result.shop.imageLimit, getPlan(planKey).includedImages);
+    }
+  }
+});
+
+test("a no-charge contract never reuses previously verified identity after a mismatch", async () => {
+  process.env.NODE_ENV = "production";
+  const { shop, cycleStart, cycleEnd } = await displayContractFixture();
+  let identityReads = 0;
+  const options = {
+    fetcher: fixtureResponse(noChargeResponse("growth", cycleStart, cycleEnd)),
+    identityGraphql: async () => {
+      identityReads++;
+      const body = billingIdentity(false);
+      if (identityReads > 1) body.data.shop.id = "gid://shopify/Shop/999";
+      return new Response(JSON.stringify(body), { status: 200 });
+    },
+  };
+  assert.equal(
+    (await syncSubscriptionWithDetails(shop.id, shop.domain, options)).shop
+      .planKey,
+    "growth",
+  );
   await assert.rejects(
-    recheckSubscriptionForOperator(
-      shop.id,
-      "fixture-operator",
-      "Recheck converted store",
-      options,
-    ),
+    syncSubscriptionWithDetails(shop.id, shop.domain, options),
     BillingUnavailableError,
   );
-  assert.equal(identityReads, 2);
   const invalidated = await db.shop.findUniqueOrThrow({
     where: { id: shop.id },
   });
+  assert.equal(identityReads, 2);
   assert.equal(invalidated.subscriptionStatus, "unknown");
   assert.equal(invalidated.subscriptionSyncedAt, null);
 });
 
-test("ordinary paid refresh does not use the development-store exception", async () => {
+test("ordinary paid refresh does not request the no-charge identity check", async () => {
   process.env.NODE_ENV = "production";
   const now = new Date();
   const cycleStart = new Date(now.getTime() - 86400000);
@@ -695,13 +741,304 @@ test("ordinary paid refresh does not use the development-store exception", async
         new Response(JSON.stringify(response("growth", cycleStart, cycleEnd)), {
           status: 200,
         }),
-      developmentGraphql: async () => {
+      identityGraphql: async () => {
         identityReads++;
-        throw new Error("Must not request development exception");
+        throw new Error("Must not request no-charge identity check");
       },
     },
   );
   assert.equal(verified.outcome, "verified");
   assert.equal(verified.shop.planKey, "growth");
   assert.equal(identityReads, 0);
+});
+
+async function displayContractFixture() {
+  const cycleStart = new Date(Date.now() - 86400000);
+  const cycleEnd = new Date(Date.now() + 28 * 86400000);
+  const shop = await db.shop.create({
+    data: {
+      domain: "fixed-test.myshopify.com",
+      name: "Contract display fixture",
+      shopifyShopId: "gid://shopify/Shop/789",
+      status: "active",
+      planKey: "starter",
+      billingModel: "fixed_extra_cost_v1",
+      subscriptionStatus: "active",
+      subscriptionSyncedAt: new Date(),
+      periodStart: cycleStart,
+      periodEnd: cycleEnd,
+      imageLimit: 100,
+      widgetEnabled: true,
+    },
+  });
+  return { shop, cycleStart, cycleEnd };
+}
+function fixtureResponse(body: unknown) {
+  return async () => new Response(JSON.stringify(body), { status: 200 });
+}
+
+test("the refreshed paid plan and display details come from the same committed contract", async () => {
+  const { shop, cycleStart, cycleEnd } = await displayContractFixture();
+  const result = await syncSubscriptionWithDetails(shop.id, shop.domain, {
+    fetcher: fixtureResponse(response("growth", cycleStart, cycleEnd)),
+  });
+  assert.equal(result.shop.planKey, "growth");
+  assert.equal(result.shop.imageLimit, 400);
+  assert.equal(result.subscription?.selectedPlanKey, "growth");
+  assert.equal(result.subscription?.trialEndsAt, null);
+  assert.deepEqual(result.subscription?.currentBillingCycle, {
+    startTime: cycleStart.toISOString(),
+    endTime: cycleEnd.toISOString(),
+  });
+  assert.deepEqual(
+    result.shop,
+    await db.shop.findUniqueOrThrow({ where: { id: shop.id } }),
+  );
+});
+
+test("paid-plan free trials display the selected plan without increasing the ten-image entitlement", async () => {
+  const { shop, cycleStart, cycleEnd } = await displayContractFixture();
+  const raw = response("scale", cycleStart, cycleEnd);
+  Object.assign(raw.data.activeSubscription, {
+    currentBillingCycle: null,
+    trialEndsAt: cycleEnd.toISOString(),
+    pendingUpdate: {
+      billingPeriod: "EVERY_30_DAYS",
+      items: [{ handle: "growth" }],
+    },
+  });
+  const result = await syncSubscriptionWithDetails(shop.id, shop.domain, {
+    fetcher: fixtureResponse(raw),
+  });
+  assert.equal(result.shop.planKey, "trial");
+  assert.equal(result.shop.imageLimit, 10);
+  assert.equal(result.shop.subscriptionStatus, "trial");
+  assert.equal(result.subscription?.selectedPlanKey, "scale");
+  assert.equal(result.subscription?.trialEndsAt, cycleEnd.toISOString());
+  assert.equal(result.subscription?.currentBillingCycle, null);
+  assert.equal(result.subscription?.scheduledPlanKey, "growth");
+  assert.equal(result.subscription?.scheduledEffectiveAt, null);
+});
+
+test("scheduled plans and cancellation are visible without granting the future plan early", async () => {
+  const { shop, cycleStart, cycleEnd } = await displayContractFixture();
+  const raw = response("growth", cycleStart, cycleEnd);
+  Object.assign(raw.data.activeSubscription, {
+    cancelAtEndOfCycle: true,
+    pendingUpdate: {
+      billingPeriod: "EVERY_30_DAYS",
+      items: [{ handle: "trial" }],
+    },
+  });
+  const result = await syncSubscriptionWithDetails(shop.id, shop.domain, {
+    fetcher: fixtureResponse(raw),
+  });
+  assert.equal(result.shop.planKey, "growth");
+  assert.equal(result.shop.imageLimit, 400);
+  assert.equal(result.subscription?.selectedPlanKey, "growth");
+  assert.equal(result.subscription?.scheduledPlanKey, "trial");
+  assert.equal(
+    result.subscription?.scheduledEffectiveAt,
+    cycleEnd.toISOString(),
+  );
+  assert.equal(result.subscription?.cancelAtEndOfCycle, true);
+});
+
+test("unrecognized or ambiguous future plan handles never label or grant a known plan", async () => {
+  const { shop, cycleStart, cycleEnd } = await displayContractFixture();
+  for (const pending of [
+    { billingPeriod: "EVERY_30_DAYS", items: [{ handle: "unknown" }] },
+    {
+      billingPeriod: "EVERY_30_DAYS",
+      items: [{ handle: "starter" }, { handle: "scale" }],
+    },
+    {
+      billingPeriod: "EVERY_30_DAYS",
+      items: [{ handle: "scale" }, { handle: "scale" }],
+    },
+    { billingPeriod: "ANNUAL", items: [{ handle: "scale" }] },
+  ]) {
+    const raw = response("growth", cycleStart, cycleEnd);
+    Object.assign(raw.data.activeSubscription, { pendingUpdate: pending });
+    const result = await syncSubscriptionWithDetails(shop.id, shop.domain, {
+      fetcher: fixtureResponse(raw),
+    });
+    assert.equal(result.shop.planKey, "growth");
+    assert.equal(result.subscription?.selectedPlanKey, "growth");
+    assert.equal(result.subscription?.scheduledPlanKey, null);
+    assert.equal(result.subscription?.scheduledEffectiveAt, null);
+  }
+});
+
+test("malformed pending contract details fail closed instead of producing a misleading label", () => {
+  for (const pending of [
+    [],
+    { items: [] },
+    { billingPeriod: "EVERY_30_DAYS", items: [null] },
+    { billingPeriod: "EVERY_30_DAYS", items: [{ handle: 42 }] },
+  ]) {
+    const raw = response();
+    Object.assign(raw.data.activeSubscription, { pendingUpdate: pending });
+    assert.throws(() => decodeActiveSubscription(raw), BillingUnavailableError);
+  }
+});
+
+test("no Shopify contract preserves the widget preference but blocks paid access and keeps custom allowances usable", async () => {
+  const { shop, cycleStart, cycleEnd } = await displayContractFixture();
+  const result = await syncSubscriptionWithDetails(shop.id, shop.domain, {
+    fetcher: fixtureResponse({ data: { activeSubscription: null } }),
+  });
+  assert.equal(result.shop.widgetEnabled, true);
+  assert.equal(result.shop.subscriptionStatus, "cancelled");
+  assert.equal(result.subscription, null);
+  const core = await import("../app/services/core.server");
+  const request = {
+    idempotencyKey: "cancelled-contract",
+    prompt: "Style a table with the selected plates.",
+    style: "minimal",
+    inputJson: JSON.stringify({ consent: true, widthCm: 120, products: [] }),
+  };
+  await assert.rejects(
+    core.reserveGeneration(shop.id, request),
+    (error: unknown) =>
+      error instanceof core.AppError &&
+      error.code === "SUBSCRIPTION_UNVERIFIED",
+  );
+  assert.equal(await db.generationJob.count(), 0);
+  const plan = await db.customPlan.create({
+    data: {
+      name: "Free allowance",
+      description: "Fixture",
+      includedImages: 10,
+      durationDays: 30,
+    },
+  });
+  const assignment = await db.customPlanAssignment.create({
+    data: {
+      shopId: shop.id,
+      planId: plan.id,
+      name: plan.name,
+      includedImages: 10,
+      durationDays: 30,
+      startsAt: cycleStart,
+      endsAt: cycleEnd,
+      reason: "Fixture",
+      actor: "fixture",
+      requestKey: "fixture-free-allowance",
+    },
+  });
+  const complimentary = await core.reserveGeneration(shop.id, {
+    ...request,
+    idempotencyKey: "free-allowance",
+  });
+  assert.equal(complimentary.customPlanAssignmentId, assignment.id);
+  assert.equal(complimentary.reservedCents, 0);
+  assert.equal(await db.billingOutbox.count(), 0);
+});
+
+test("a stale verification cannot return old display details after a newer plan commits", async () => {
+  const { shop, cycleStart, cycleEnd } = await displayContractFixture();
+  const oldStarted = deferred<void>();
+  const oldResponse = deferred<Response>();
+  const older = syncSubscriptionWithDetails(shop.id, shop.domain, {
+    fetcher: async () => {
+      oldStarted.resolve();
+      return oldResponse.promise;
+    },
+  });
+  await oldStarted.promise;
+  const newer = await syncSubscriptionWithDetails(shop.id, shop.domain, {
+    fetcher: fixtureResponse(response("growth", cycleStart, cycleEnd)),
+  });
+  const rejected = assert.rejects(older, BillingUnavailableError);
+  oldResponse.resolve(
+    new Response(JSON.stringify(response("scale", cycleStart, cycleEnd)), {
+      status: 200,
+    }),
+  );
+  await rejected;
+  assert.equal(newer.shop.planKey, "growth");
+  assert.equal(newer.subscription?.selectedPlanKey, "growth");
+  assert.deepEqual(
+    newer.shop,
+    await db.shop.findUniqueOrThrow({ where: { id: shop.id } }),
+  );
+});
+
+test("a paid plan refresh preserves an active custom allowance's safety limit and usage", async () => {
+  const { shop, cycleStart, cycleEnd } = await displayContractFixture();
+  await db.shop.update({
+    where: { id: shop.id },
+    data: { imageLimit: 37, budgetCents: 1234, overageEnabled: true },
+  });
+  const plan = await db.customPlan.create({
+    data: {
+      name: "Custom launch allowance",
+      description: "Fixture",
+      includedImages: 50,
+      durationDays: 30,
+    },
+  });
+  const customStart = new Date(cycleStart.getTime() + 1000);
+  const assignment = await db.customPlanAssignment.create({
+    data: {
+      shopId: shop.id,
+      planId: plan.id,
+      name: plan.name,
+      includedImages: 50,
+      durationDays: 30,
+      startsAt: customStart,
+      endsAt: cycleEnd,
+      reason: "Fixture",
+      actor: "fixture",
+      requestKey: "fixture-preserved-limit",
+    },
+  });
+  const period = await db.usagePeriod.create({
+    data: {
+      shopId: shop.id,
+      start: customStart,
+      end: cycleEnd,
+      entitlementSource: "complimentary",
+      succeeded: 3,
+      reserved: 1,
+    },
+  });
+  const result = await syncSubscriptionWithDetails(shop.id, shop.domain, {
+    fetcher: fixtureResponse(response("growth", cycleStart, cycleEnd)),
+  });
+  assert.equal(result.shop.planKey, "growth");
+  assert.equal(result.subscription?.selectedPlanKey, "growth");
+  assert.equal(result.shop.imageLimit, 37);
+  assert.equal(result.shop.budgetCents, 1234);
+  assert.equal(result.shop.overageEnabled, true);
+  assert.equal(result.shop.widgetEnabled, true);
+  assert.deepEqual(
+    await db.customPlanAssignment.findUniqueOrThrow({
+      where: { id: assignment.id },
+    }),
+    assignment,
+  );
+  assert.deepEqual(
+    await db.usagePeriod.findUniqueOrThrow({ where: { id: period.id } }),
+    period,
+  );
+
+  await db.customPlanAssignment.update({
+    where: { id: assignment.id },
+    data: { status: "revoked" },
+  });
+  const afterRevocation = await syncSubscriptionWithDetails(
+    shop.id,
+    shop.domain,
+    {
+      fetcher: fixtureResponse(response("scale", cycleStart, cycleEnd)),
+    },
+  );
+  assert.equal(afterRevocation.shop.imageLimit, 1500);
+  assert.equal(afterRevocation.shop.budgetCents, 1234);
+  assert.deepEqual(
+    await db.usagePeriod.findUniqueOrThrow({ where: { id: period.id } }),
+    period,
+  );
 });

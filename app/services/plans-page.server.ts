@@ -1,12 +1,19 @@
-import { pricingUrl, syncSubscription } from "./billing.server";
+import {
+  pricingUrl,
+  syncSubscriptionWithDetails,
+  type VerifiedSubscriptionDetails,
+} from "./billing.server";
 
 type PlanAccount = { id: string; domain: string };
 type BillingDependencies = {
   pricingUrl: typeof pricingUrl;
-  syncSubscription: (
+  syncSubscriptionWithDetails: (
     shopId: string,
     domain: string,
-  ) => Promise<{ subscriptionStatus: string }>;
+  ) => Promise<{
+    shop: { subscriptionStatus: string };
+    subscription: VerifiedSubscriptionDetails | null;
+  }>;
 };
 
 export type PlanSubscriptionState =
@@ -21,7 +28,10 @@ export type PlanSubscriptionState =
 export async function loadPlansBilling(
   shop: PlanAccount,
   demo: boolean,
-  dependencies: BillingDependencies = { pricingUrl, syncSubscription },
+  dependencies: BillingDependencies = {
+    pricingUrl,
+    syncSubscriptionWithDetails,
+  },
   complimentary = false,
 ) {
   let billingUrl: string | null = null;
@@ -29,7 +39,15 @@ export async function loadPlansBilling(
   let subscriptionState: PlanSubscriptionState = demo
     ? "preview"
     : "unverified";
-  if (demo) return { billingUrl, billingMessage, subscriptionState };
+  let subscription: VerifiedSubscriptionDetails | null = null;
+  if (demo)
+    return {
+      billingUrl,
+      billingMessage,
+      subscriptionState,
+      subscription,
+      effectiveAccessComplimentary: complimentary,
+    };
 
   if (process.env.SHOPIFY_PRICING_ENABLED !== "true") {
     billingMessage =
@@ -43,36 +61,40 @@ export async function loadPlansBilling(
     }
   }
 
-  if (complimentary) {
-    return {
-      billingUrl,
-      billingMessage,
-      subscriptionState: "complimentary" as const,
-    };
-  }
-
   try {
-    const subscription = await dependencies.syncSubscription(
+    // A free allowance is an independent entitlement, not proof that no paid
+    // Shopify contract exists. Always verify billing and present both states.
+    const refreshed = await dependencies.syncSubscriptionWithDetails(
       shop.id,
       shop.domain,
     );
+    subscription = refreshed.subscription;
     subscriptionState = ["active", "trial"].includes(
-      subscription.subscriptionStatus,
+      refreshed.shop.subscriptionStatus,
     )
       ? "verified"
-      : subscription.subscriptionStatus === "cancelled"
+      : refreshed.shop.subscriptionStatus === "cancelled"
         ? "cancelled"
-        : subscription.subscriptionStatus === "reconciliation_required"
+        : refreshed.shop.subscriptionStatus === "reconciliation_required"
           ? "held"
           : "unverified";
   } catch {
-    // syncSubscription still invalidates entitlement. A pricing link only opens
-    // Shopify's approval page and never grants a plan or starts generation.
-    billingMessage = billingUrl
-      ? "We could not verify your subscription with Shopify. Image generation remains paused. You can still review plans in Shopify, retry this check, or contact support."
-      : `${billingMessage} Your subscription could not be verified, so image generation remains paused.`;
+    // Failed verification still invalidates paid access, but must not imply a
+    // separately active operator allowance has stopped or grant a paid plan.
+    const verificationMessage = complimentary
+      ? "We could not verify your Shopify subscription. Your free custom allowance remains available. Retry this check or contact support to confirm any Shopify charges."
+      : "We could not verify your subscription with Shopify. Image generation remains paused. You can still review plans in Shopify, retry this check, or contact support.";
+    billingMessage = billingMessage
+      ? `${billingMessage} ${verificationMessage}`
+      : verificationMessage;
   }
-  return { billingUrl, billingMessage, subscriptionState };
+  return {
+    billingUrl,
+    billingMessage,
+    subscriptionState,
+    subscription,
+    effectiveAccessComplimentary: complimentary,
+  };
 }
 
 export function planStatusPresentation(

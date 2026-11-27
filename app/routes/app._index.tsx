@@ -1,5 +1,10 @@
 import type { LoaderFunctionArgs } from "react-router";
-import { useLoaderData } from "react-router";
+import { redirect, useLoaderData } from "react-router";
+import { authenticatedBillingReturnPath } from "../services/billing-return";
+import { loadPlansBilling } from "../services/plans-page.server";
+import { getActiveCustomPlanAssignment } from "../services/custom-plans.server";
+import { getPlan } from "../domain/plans";
+import { SubscriptionTiming } from "../components/subscription-status";
 import { requireMerchant } from "../services/access.server";
 import { getMerchantDashboard } from "../services/core.server";
 import { StorefrontSetup } from "../components/storefront-setup";
@@ -22,12 +27,33 @@ import {
 export const links = dashboardLinks;
 export async function loader({ request }: LoaderFunctionArgs) {
   const { shop, demo } = await requireMerchant(request);
-  return { ...(await getMerchantDashboard(shop.id)), demo };
+  // Authentication precedes return routing. The URL only prompts a fresh
+  // Partner API read on Plans; it can never select or activate a plan.
+  const billingReturn = authenticatedBillingReturnPath(request, demo);
+  if (billingReturn) return redirect(billingReturn);
+  const assignment = await getActiveCustomPlanAssignment(shop.id);
+  const billing = await loadPlansBilling(
+    shop,
+    demo,
+    undefined,
+    Boolean(assignment),
+  );
+  return { ...(await getMerchantDashboard(shop.id)), demo, ...billing };
 }
 
 export default function Overview() {
-  const { shop, period, plan, usage, jobs, stats, demo, access } =
-    useLoaderData<typeof loader>();
+  const {
+    shop,
+    period,
+    plan,
+    usage,
+    jobs,
+    stats,
+    demo,
+    access,
+    subscription,
+    subscriptionState,
+  } = useLoaderData<typeof loader>();
   return (
     <s-page heading="Overview" inlineSize="base">
       <s-button slot="primary-action" variant="primary" href="/app/studio">
@@ -50,13 +76,34 @@ export default function Overview() {
           </s-paragraph>
           <s-stack direction="inline" gap="base">
             <StatusBadge status={shop.status} />
-            <s-badge>{plan.name} plan</s-badge>
+            <s-badge>
+              {demo
+                ? `${plan.name} plan`
+                : subscription
+                  ? `${getPlan(subscription.selectedPlanKey).name} subscription`
+                  : subscriptionState === "cancelled"
+                    ? "No active Shopify subscription"
+                    : "Subscription not verified"}
+            </s-badge>
+            {access.assignment ? (
+              <s-badge>{plan.name} allowance</s-badge>
+            ) : null}
             <s-badge tone={shop.widgetEnabled ? "success" : "neutral"}>
               Shopper generation {shop.widgetEnabled ? "on" : "off"}
             </s-badge>
           </s-stack>
         </s-stack>
       </s-section>
+      {subscription ? (
+        <s-section heading="Shopify plan status">
+          <SubscriptionTiming
+            subscription={subscription}
+            trialImages={getPlan("trial").includedImages}
+            complimentary={Boolean(access.assignment)}
+          />
+          <s-link href="/app/plans">Review subscription</s-link>
+        </s-section>
+      ) : null}
       <s-section>
         <Metrics>
           <Metric
@@ -65,7 +112,9 @@ export default function Overview() {
             detail={
               access.assignment
                 ? "Successful images in this allowance period"
-                : "Successful images this billing period"
+                : subscription?.trialEndsAt
+                  ? "Successful images in this trial"
+                  : "Successful images this billing period"
             }
           />
           <Metric
@@ -91,7 +140,9 @@ export default function Overview() {
         heading={
           access.assignment
             ? "Current allowance period"
-            : "Current billing period"
+            : subscription?.trialEndsAt
+              ? "Current trial period"
+              : "Current billing period"
         }
       >
         <s-stack direction="block" gap="base">

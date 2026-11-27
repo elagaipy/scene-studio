@@ -1,6 +1,6 @@
 # Scene Studio billing
 
-Implementation notes updated 16 October 2026. Activation and submission status belong to the dated release record; source configuration alone does not prove live billing is enabled.
+Implementation notes updated 28 November 2026. The November correction is prepared in source; a live release must be recorded separately. Activation and submission status belong to the dated release record; source configuration alone does not prove live billing is enabled.
 
 ## Plans and integration
 
@@ -25,20 +25,27 @@ Keep `SHOPIFY_PARTNER_ACCESS_TOKEN` server-side with Manage apps permission. Con
 
 Failed verification invalidates cached access. The application requires a fresh entitlement for generation, and the worker periodically refreshes installed accounts. Subscription updates use compare-and-swap protection so an older response cannot replace newer verified state or quota writes. Operator rechecks create an audit record and preserve store pauses, image limits, usage, reservations, and event keys. They do not issue financial adjustments.
 
-## Development-store contracts
+## No-charge development and app-review contracts
 
-Shopify App Pricing makes both effective recurring and usage prices zero on eligible development-store subscriptions. For the app's own Partner organization this does not require the �Free for partners and developers� option. That option governs availability to other Partners' development stores. The Billing API `test` field does not apply. [Pass app review](https://shopify.dev/docs/apps/launch/app-store-review/pass-app-review)
+Shopify App Pricing supports no-charge plan testing for both development stores and app reviewers. Shopify's documented detection is a current Partner `activeSubscription` containing the configured paid-plan item handles with every effective price zero. The Admin `shop.plan.partnerDevelopment` classification is not the billing authority and is not required; internal review stores may not report that flag. [Find no-charge subscriptions](https://shopify.dev/docs/apps/launch/billing/shopify-app-pricing#find-no-charge-subscriptions), [Shopify's reviewer-testing announcement](https://shopify.dev/changelog/posts/app-pricing-more-plans-no-charge-plan-testing-and-negative-and-fractional-app-events).
 
-The production app accepts this canonical no-charge contract only after a fresh Admin API query, authenticated with that store's encrypted offline session, verifies **all** of these facts:
+The production app accepts a no-charge contract only when all of these conditions hold:
 
-- The returned shop GID matches the installed account's stored Shopify ID.
-- The returned `myshopifyDomain` matches the account domain.
-- `shop.plan.partnerDevelopment` is exactly `true`.
-- The current named paid contract is wholly zero-priced, with the exact expected meter structure.
+- The contract comes from the server's fresh, authenticated Partner API query for the configured app GID and installed shop GID. Request parameters, a plan name, and environment flags cannot supply contract terms.
+- A fresh authenticated Admin query matches the returned shop GID and `myshopifyDomain` to that installed account. It queries identity only, without requiring a development-store classification.
+- The current paid-plan handles, USD currency, item count, monthly cycle/trial dates, and expected usage-meter structure are valid, and every effective recurring and usage price is zero.
 
-Every subscription refresh repeats this check when needed. A store converted to merchant billing, a mismatched identity, an unavailable response, GraphQL errors, or mixed zero/nonzero prices cannot keep the no-charge exception. Normal merchant prices remain strictly validated. [ShopPlan](https://shopify.dev/docs/api/admin-graphql/2026-10/objects/ShopPlan)
+Every refresh rechecks Shopify's current contract. If it changes to an ordinary paid contract, the exact configured paid prices must match. Mixed zero/nonzero prices, unsupported discounts, wrong currency, unexpected items, identity mismatches, GraphQL errors, and unavailable responses do not grant the no-charge exception. Normal paid terms retain exact validation.
 
-Keep `SHOPIFY_NO_CHARGE_TESTING=false` in production. The old environment-only allowlist exists for isolated nonproduction fixtures and never bypasses production verification. The startup check still rejects that flag in production. No-charge tests retain conservative app budget estimates based on list rates; those estimates are not invoiced charges.
+Keep `SHOPIFY_NO_CHARGE_TESTING=false` in production. The old environment-only allowlist is limited to isolated nonproduction fixtures; the production startup check still rejects that flag. No-charge tests retain conservative app budget estimates based on list rates; those estimates are not invoiced charges.
+
+## Contract display and effective allowance
+
+Billing details and image entitlements are separate. The Plans page verifies and displays the actual selected Shopify plan, including an in-progress free trial, a scheduled next-cycle change, or cancellation at cycle end. A pending change is displayed without granting it early. A selected paid plan that has no active cycle yet retains the existing ten-image trial allowance. A missing next-cycle date is not invented.
+
+A custom free allowance does not hide a paid Shopify contract. Billing refresh continues while the allowance supplies access, while preserving its image limit, usage ledger, merchant budget and widget preference. Failed Shopify verification invalidates paid access but does not cancel independent custom access. A null Shopify contract preserves widget preference while `subscriptionStatus=cancelled` blocks ordinary paid generation; uninstall remains a separate operation that disables the widget.
+
+The authenticated `plan_handle` return routes to verification. It is only a navigation hint, never proof of payment or entitlement. Display details are returned from the same successful database transaction as the verified plan, so a stale response cannot supply an older label after a newer plan commits.
 
 ## Request accounting and plan changes
 
@@ -66,7 +73,7 @@ The app has no automatic financial correction, refund, negative-event, or histor
 
 1. Configure and save the real recurring items and fixed meter above in Shopify, including a verified free Trial plan.
 2. Test each hosted approval/return, canonical entitlement, meter event, and duplicate retry on an eligible development store; preserve no-charge evidence. See [acceptance record](BILLING-ACCEPTANCE.md).
-3. Deploy the verified development-store handling and fixed accounting before activation. Preserve backups and all billing evidence.
+3. Deploy the verified no-charge identity handling and fixed accounting before activation. Preserve backups and all billing evidence.
 4. Enable Shopify App Pricing in the Partner Dashboard only after its readiness checks are satisfied. Enable `SHOPIFY_PRICING_ENABLED=true` and `SHOPIFY_FIXED_USAGE_BILLING_ENABLED=true` in the app and worker together. Keep `DEMO_MODE=false` and `SHOPIFY_NO_CHARGE_TESTING=false`.
 5. Verify the hosted pricing page and authenticated return, current plan, new image admission, budget controls, and worker health. Activation flags alone are not successful live verification.
 

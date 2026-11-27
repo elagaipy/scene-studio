@@ -15,7 +15,12 @@ import {
   loadPlansBilling,
   planStatusPresentation,
 } from "../services/plans-page.server";
-import { PLAN_LIST } from "../domain/plans";
+import { useCallback, useEffect, useRef } from "react";
+import { PLAN_LIST, getPlan } from "../domain/plans";
+import {
+  SubscriptionCheckButton,
+  SubscriptionTiming,
+} from "../components/subscription-status";
 import {
   count,
   dashboardLinks,
@@ -42,12 +47,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
     demo,
     ...billing,
     planStatus: planStatusPresentation(
-      dashboard.access.source === "complimentary"
-        ? "complimentary"
-        : billing.subscriptionState === "complimentary"
-          ? "unverified"
-          : billing.subscriptionState,
-      dashboard.plan,
+      billing.subscriptionState,
+      billing.subscription
+        ? getPlan(billing.subscription.selectedPlanKey)
+        : dashboard.plan,
       Boolean(billing.billingUrl) || demo,
     ),
   };
@@ -88,11 +91,40 @@ export default function Plans() {
     billingUrl,
     billingMessage,
     planStatus,
+    subscription,
     access,
     shop,
   } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const revalidator = useRevalidator();
+  const lastFocusCheck = useRef(0);
+  const checkInFlight = useRef(false);
+  const checkSubscription = useCallback(() => {
+    if (checkInFlight.current || revalidator.state !== "idle") return;
+    checkInFlight.current = true;
+    lastFocusCheck.current = Date.now();
+    void revalidator.revalidate().finally(() => {
+      checkInFlight.current = false;
+    });
+  }, [revalidator]);
+  useEffect(() => {
+    if (demo) return;
+    const checkOnReturn = () => {
+      if (
+        document.visibilityState !== "visible" ||
+        revalidator.state !== "idle" ||
+        Date.now() - lastFocusCheck.current < 5000
+      )
+        return;
+      checkSubscription();
+    };
+    window.addEventListener("focus", checkOnReturn);
+    document.addEventListener("visibilitychange", checkOnReturn);
+    return () => {
+      window.removeEventListener("focus", checkOnReturn);
+      document.removeEventListener("visibilitychange", checkOnReturn);
+    };
+  }, [demo, revalidator, checkSubscription]);
   return (
     <s-page heading="Plans" inlineSize="large">
       <DemoBanner demo={demo} />
@@ -111,42 +143,45 @@ export default function Plans() {
           <s-stack direction="block" gap="base">
             <s-paragraph>{billingMessage}</s-paragraph>
             <s-stack direction="inline" gap="base">
-              <s-button
-                onClick={() => {
-                  void revalidator.revalidate();
-                }}
-                disabled={revalidator.state !== "idle"}
-              >
-                {revalidator.state === "idle"
-                  ? "Retry subscription check"
-                  : "Checking subscription…"}
-              </s-button>
+              <SubscriptionCheckButton
+                checking={revalidator.state !== "idle"}
+                onCheck={checkSubscription}
+              />
               <s-link href="/app/support">Contact support</s-link>
             </s-stack>
           </s-stack>
         </s-banner>
       ) : null}
-      <s-section
-        heading={
-          access.assignment ? "Your free custom allowance" : "Your subscription"
-        }
-      >
+      <s-section heading="Your Shopify subscription">
         <s-stack direction="block" gap="base">
           <s-stack direction="inline" gap="base">
-            <s-heading>{planStatus.heading}</s-heading>
+            <s-heading>
+              {subscription
+                ? getPlan(subscription.selectedPlanKey).name
+                : planStatus.heading}
+            </s-heading>
             <s-badge tone={planStatus.currentPlanKey ? "success" : "warning"}>
               {planStatus.badge}
             </s-badge>
           </s-stack>
-          {planStatus.currentPlanKey ? (
+          {planStatus.currentPlanKey &&
+          !access.assignment &&
+          !subscription?.trialEndsAt ? (
             <s-paragraph>
               {count(current.includedImages)} included images ·{" "}
               {access.assignment ? "Allowance period" : "Billing period"}{" "}
               {date(period.start)} – {date(period.end)}
             </s-paragraph>
-          ) : (
+          ) : planStatus.detail ? (
             <s-paragraph>{planStatus.detail}</s-paragraph>
-          )}
+          ) : null}
+          {subscription ? (
+            <SubscriptionTiming
+              subscription={subscription}
+              trialImages={getPlan("trial").includedImages}
+              complimentary={Boolean(access.assignment)}
+            />
+          ) : null}
           <s-paragraph color="subdued">
             Every successful image counts once. Unused images do not carry over.
             Merchant tests and shopper generations share the same allowance.
@@ -161,16 +196,7 @@ export default function Plans() {
               downgrade for the next period.
             </s-paragraph>
           ) : null}
-          {access.assignment ? (
-            <s-paragraph>
-              Free to your store, with no extra usage charges or automatic
-              renewal. Your image limit is {count(shop.imageLimit)}; increase it
-              in Usage and limits if needed. Powered by Scene Studio branding
-              stays visible. This allowance does not cancel an existing Shopify
-              subscription. After expiry, access returns to your verified
-              Shopify plan.
-            </s-paragraph>
-          ) : null}
+
           {!demo && billingUrl ? (
             <s-button variant="primary" href={billingUrl} target="_top">
               {planStatus.currentPlanKey
@@ -178,21 +204,36 @@ export default function Plans() {
                 : "Review plans in Shopify"}
             </s-button>
           ) : null}
-          {!demo && !billingMessage && !planStatus.currentPlanKey ? (
-            <s-stack direction="inline" gap="base">
-              <s-button
-                onClick={() => {
-                  void revalidator.revalidate();
-                }}
-                disabled={revalidator.state !== "idle"}
-              >
-                Retry subscription check
-              </s-button>
-              <s-link href="/app/support">Contact support</s-link>
-            </s-stack>
+          {!demo && !billingMessage ? (
+            <SubscriptionCheckButton
+              checking={revalidator.state !== "idle"}
+              onCheck={checkSubscription}
+            />
           ) : null}
         </s-stack>
       </s-section>
+      {access.assignment ? (
+        <s-section heading="Your free custom allowance">
+          <s-stack direction="block" gap="base">
+            <s-heading>{current.name}</s-heading>
+            <s-badge tone="success">Free custom allowance</s-badge>
+            <s-paragraph>
+              {count(current.includedImages)} included images ·{" "}
+              {date(period.start)} – {date(period.end)}
+            </s-paragraph>
+            <s-paragraph>
+              This allowance currently supplies your images. It does not replace
+              or cancel the Shopify subscription shown above. After expiry,
+              access returns to your verified Shopify plan.
+            </s-paragraph>
+            <s-paragraph>
+              There are no extra usage charges or automatic renewal for this
+              allowance. Your image limit is {count(shop.imageLimit)}. Powered
+              by Scene Studio branding stays visible.
+            </s-paragraph>
+          </s-stack>
+        </s-section>
+      ) : null}
       <s-section heading="Compare plans">
         <s-stack direction="block" gap="base">
           <s-paragraph color="subdued">
@@ -211,7 +252,8 @@ export default function Plans() {
               >
                 <s-stack direction="block" gap="base">
                   <s-heading>{plan.name}</s-heading>
-                  {planStatus.currentPlanKey === plan.key ? (
+                  {(subscription?.selectedPlanKey ??
+                    planStatus.currentPlanKey) === plan.key ? (
                     <s-badge tone="success">Current</s-badge>
                   ) : (
                     <s-badge>
@@ -251,7 +293,8 @@ export default function Plans() {
                   {demo ? (
                     <Form method="post">
                       <input type="hidden" name="planKey" value={plan.key} />
-                      {planStatus.currentPlanKey === plan.key ? (
+                      {(subscription?.selectedPlanKey ??
+                        planStatus.currentPlanKey) === plan.key ? (
                         <s-button disabled>Current plan</s-button>
                       ) : (
                         <SubmitButton variant="secondary">
@@ -263,11 +306,13 @@ export default function Plans() {
                     <s-button
                       href={billingUrl}
                       target="_top"
-                      {...(planStatus.currentPlanKey === plan.key
+                      {...((subscription?.selectedPlanKey ??
+                        planStatus.currentPlanKey) === plan.key
                         ? { disabled: true }
                         : {})}
                     >
-                      {planStatus.currentPlanKey === plan.key
+                      {(subscription?.selectedPlanKey ??
+                        planStatus.currentPlanKey) === plan.key
                         ? "Current plan"
                         : "Review in Shopify"}
                     </s-button>

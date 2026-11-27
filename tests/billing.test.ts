@@ -413,7 +413,7 @@ test("scheduled cancellation retains access only inside the verified current cyc
     current.periodEnd,
   );
   assert.equal(cancelled.subscriptionStatus, "cancelled");
-  assert.equal(cancelled.widgetEnabled, false);
+  assert.equal(cancelled.widgetEnabled, undefined);
   assert.equal(cancelled.periodStart, undefined);
   assert.equal(cancelled.periodEnd, undefined);
 });
@@ -452,7 +452,7 @@ test("cancelled subscription closes generation access, no fake trial or new cycl
     at,
   );
   assert.equal(result.subscriptionStatus, "cancelled");
-  assert.equal(result.widgetEnabled, false);
+  assert.equal(result.widgetEnabled, undefined);
   assert.equal(result.periodEnd, undefined);
 });
 
