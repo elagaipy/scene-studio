@@ -315,6 +315,7 @@ async function sendProvider(
 type DeclineCategory =
   | "credentials"
   | "access"
+  | "network_access"
   | "quota"
   | "rate"
   | "limit"
@@ -324,8 +325,11 @@ type DeclineCategory =
 
 // Only known machine codes may influence the persisted error. Provider messages
 // can contain credentials, prompts, or account details and must never escape.
+// The broad invalid_request_error type also appears on authentication failures;
+// leave it to the HTTP fallback instead of hiding a more informative status.
 const declineCodes = new Map<string, DeclineCategory>([
   ["invalid_api_key", "credentials"],
+  ["ip_not_authorized", "network_access"],
   ["UNAUTHENTICATED", "credentials"],
   ["permission_denied", "access"],
   ["PERMISSION_DENIED", "access"],
@@ -342,7 +346,6 @@ const declineCodes = new Map<string, DeclineCategory>([
   ["RESOURCE_EXHAUSTED", "limit"],
   ["model_not_found", "model"],
   ["NOT_FOUND", "model"],
-  ["invalid_request_error", "request"],
   ["unsupported_parameter", "request"],
   ["INVALID_ARGUMENT", "request"],
   ["content_policy_violation", "policy"],
@@ -429,6 +432,8 @@ function declineMessage(status: number, category?: DeclineCategory) {
       "Image provider credentials were rejected. Check the saved API key.",
     access:
       "Image provider access was denied. Check account permissions and model access.",
+    network_access:
+      "Image provider blocked this server address. Check the provider account IP allowlist.",
     quota:
       "Image provider billing or quota is unavailable. Check the provider account balance and spending limits.",
     rate: "Image provider rate limit was reached. Please try again later.",

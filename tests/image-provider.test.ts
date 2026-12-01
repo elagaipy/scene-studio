@@ -421,6 +421,33 @@ test("provider HTTP rejection categories remain actionable without retaining raw
   }
 });
 
+test("generic invalid_request_error does not hide authentication, access, model, or limit HTTP failures", async () => {
+  for (const [status, expected] of [
+    [401, /credentials were rejected/],
+    [403, /access was denied/],
+    [404, /model or endpoint was not found/],
+    [429, /usage limit was reached/],
+    [400, /request settings/],
+    [422, /request settings/],
+  ] as const) {
+    await expectDecline(
+      Response.json(
+        {
+          error: {
+            code: `unknown-${privateErrorFixture}`,
+            type: "invalid_request_error",
+            message: privateErrorFixture,
+            api_key: privateErrorFixture,
+            prompt: privateErrorFixture,
+          },
+        },
+        { status },
+      ),
+      expected,
+    );
+  }
+});
+
 test("allowlisted OpenAI quota, rate, access, and policy codes produce only fixed diagnostics", async () => {
   for (const [status, code, expected] of [
     [429, "insufficient_quota", /billing or quota is unavailable/],
@@ -441,6 +468,7 @@ test("allowlisted OpenAI quota, rate, access, and policy codes produce only fixe
     [429, "rate_limit_exceeded", /rate limit was reached/],
     [429, "slow_down", /rate limit was reached/],
     [400, "invalid_api_key", /credentials were rejected/],
+    [401, "ip_not_authorized", /provider account IP allowlist/],
     [400, "model_not_found", /model or endpoint was not found/],
     [400, "content_policy_violation", /content policy/],
     [400, "moderation_blocked", /content policy/],
