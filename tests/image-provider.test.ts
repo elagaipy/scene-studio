@@ -355,6 +355,242 @@ test("oversized streamed response is cancelled and remains uncertain without ret
   assert.equal(cancelled, true);
 });
 
+const privateErrorFixture = "fixture-private-key-prompt-account-details";
+async function expectDecline(
+  response: Response,
+  expected: RegExp,
+  selected: "openai" | "gemini" = "openai",
+) {
+  let calls = 0;
+  await assert.rejects(
+    provider.generateImage(
+      request(),
+      async () => {
+        calls++;
+        return response;
+      },
+      config("fast", selected),
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof provider.ProviderError);
+      assert.equal(error.uncertain, false);
+      assert.match(error.message, expected);
+      assert.match(error.message, new RegExp(`HTTP ${response.status}`));
+      assert.match(error.message, /No image usage was charged/);
+      const fields = Object.fromEntries(
+        Object.getOwnPropertyNames(error).map((key) => [
+          key,
+          (error as unknown as Record<string, unknown>)[key],
+        ]),
+      );
+      assert.ok(!JSON.stringify(fields).includes(privateErrorFixture));
+      return true;
+    },
+  );
+  assert.equal(calls, 1);
+}
+
+test("provider HTTP rejection categories remain actionable without retaining raw response data", async () => {
+  for (const [status, expected] of [
+    [400, /request settings/],
+    [401, /credentials were rejected/],
+    [402, /billing or quota is unavailable/],
+    [403, /access was denied/],
+    [404, /model or endpoint was not found/],
+    [413, /request settings/],
+    [422, /request settings/],
+    [429, /usage limit was reached/],
+    [418, /declined or unavailable/],
+  ] as const) {
+    await expectDecline(
+      Response.json(
+        {
+          error: {
+            code: `unknown-${privateErrorFixture}`,
+            type: privateErrorFixture,
+            status: privateErrorFixture,
+            message: privateErrorFixture,
+            api_key: privateErrorFixture,
+            prompt: privateErrorFixture,
+          },
+        },
+        { status },
+      ),
+      expected,
+    );
+  }
+});
+
+test("allowlisted OpenAI quota, rate, access, and policy codes produce only fixed diagnostics", async () => {
+  for (const [status, code, expected] of [
+    [429, "insufficient_quota", /billing or quota is unavailable/],
+    [429, "credit_balance_exhausted", /billing or quota is unavailable/],
+    [
+      429,
+      "organization_spend_limit_exceeded",
+      /billing or quota is unavailable/,
+    ],
+    [429, "project_spend_limit_exceeded", /billing or quota is unavailable/],
+    [
+      429,
+      "organization_usage_limit_exceeded",
+      /billing or quota is unavailable/,
+    ],
+    [429, "billing_hard_limit_reached", /billing or quota is unavailable/],
+    [429, "billing_not_active", /billing or quota is unavailable/],
+    [429, "rate_limit_exceeded", /rate limit was reached/],
+    [429, "slow_down", /rate limit was reached/],
+    [400, "invalid_api_key", /credentials were rejected/],
+    [400, "model_not_found", /model or endpoint was not found/],
+    [400, "content_policy_violation", /content policy/],
+    [400, "moderation_blocked", /content policy/],
+  ] as const) {
+    await expectDecline(
+      Response.json(
+        {
+          error: {
+            code,
+            type: "invalid_request_error",
+            message: privateErrorFixture,
+            param: privateErrorFixture,
+          },
+        },
+        { status },
+      ),
+      expected,
+    );
+  }
+  await expectDecline(
+    Response.json(
+      { error: { type: "rate_limit_error", message: privateErrorFixture } },
+      { status: 429 },
+    ),
+    /rate limit was reached/,
+  );
+});
+
+test("Gemini machine status codes use the same safe rejection boundary", async () => {
+  for (const [status, code, expected] of [
+    [400, "INVALID_ARGUMENT", /request settings/],
+    [401, "UNAUTHENTICATED", /credentials were rejected/],
+    [403, "PERMISSION_DENIED", /access was denied/],
+    [404, "NOT_FOUND", /model or endpoint was not found/],
+    [429, "RESOURCE_EXHAUSTED", /usage limit was reached/],
+  ] as const) {
+    await expectDecline(
+      Response.json(
+        { error: { code: status, status: code, message: privateErrorFixture } },
+        { status },
+      ),
+      expected,
+      "gemini",
+    );
+  }
+});
+
+test("malformed and unrecognized provider error bodies use only their HTTP fallback", async () => {
+  for (const body of [
+    privateErrorFixture,
+    "null",
+    JSON.stringify({ error: privateErrorFixture }),
+    JSON.stringify({ error: ["insufficient_quota", privateErrorFixture] }),
+    JSON.stringify({
+      error: { code: `insufficient_quota-${privateErrorFixture}` },
+    }),
+    JSON.stringify({
+      error: { code: { message: privateErrorFixture } },
+    }),
+  ]) {
+    await expectDecline(
+      new Response(body, { status: 429 }),
+      /usage limit was reached/,
+    );
+  }
+});
+
+test("oversized provider error bodies are cancelled and cannot alter the HTTP fallback", async () => {
+  let declaredCancelled = false;
+  await expectDecline(
+    new Response(
+      new ReadableStream<Uint8Array>({
+        cancel() {
+          declaredCancelled = true;
+        },
+      }),
+      { status: 429, headers: { "Content-Length": String(16 * 1024 + 1) } },
+    ),
+    /usage limit was reached/,
+  );
+  assert.equal(declaredCancelled, true);
+  let streamedCancelled = false;
+  await expectDecline(
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            new TextEncoder().encode(
+              JSON.stringify({
+                error: {
+                  code: "insufficient_quota",
+                  message: "x".repeat(17 * 1024),
+                },
+              }),
+            ),
+          );
+        },
+        cancel() {
+          streamedCancelled = true;
+        },
+      }),
+      { status: 429 },
+    ),
+    /usage limit was reached/,
+  );
+  assert.equal(streamedCancelled, true);
+});
+
+test("unreadable or locked error streams retain definite rejection without retry", async () => {
+  await expectDecline(
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new Error(privateErrorFixture));
+        },
+      }),
+      { status: 403 },
+    ),
+    /access was denied/,
+  );
+  const locked = new Response("unreadable", { status: 401 });
+  const reader = locked.body!.getReader();
+  try {
+    await expectDecline(locked, /credentials were rejected/);
+  } finally {
+    await reader.cancel();
+    reader.releaseLock();
+  }
+});
+
+test("a stalled error body and cancellation cannot delay the HTTP fallback indefinitely", async () => {
+  let cancelled = false;
+  const started = performance.now();
+  await expectDecline(
+    new Response(
+      new ReadableStream<Uint8Array>({
+        pull: () => new Promise<void>(() => {}),
+        cancel() {
+          cancelled = true;
+          return new Promise<void>(() => {});
+        },
+      }),
+      { status: 429 },
+    ),
+    /usage limit was reached/,
+  );
+  assert.equal(cancelled, true);
+  assert.ok(performance.now() - started < 5000);
+});
+
 function config(
   preset: "fast" | "balanced" | "detail" = "fast",
   selected: "openai" | "gemini" = "gemini",

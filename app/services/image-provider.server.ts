@@ -299,16 +299,154 @@ async function sendProvider(
     );
   }
   if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new ProviderError(
-      response.status >= 500
-        ? "Provider outcome is unknown. Support will review it."
-        : "Image generation was declined or unavailable. No image usage was charged.",
-      response.status >= 500,
-    );
+    if (response.status >= 500) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new ProviderError(
+        "Provider outcome is unknown. Support will review it.",
+        true,
+      );
+    }
+    const category = await readDeclineCategory(response);
+    throw new ProviderError(declineMessage(response.status, category), false);
   }
   return response;
 }
+
+type DeclineCategory =
+  | "credentials"
+  | "access"
+  | "quota"
+  | "rate"
+  | "limit"
+  | "model"
+  | "request"
+  | "policy";
+
+// Only known machine codes may influence the persisted error. Provider messages
+// can contain credentials, prompts, or account details and must never escape.
+const declineCodes = new Map<string, DeclineCategory>([
+  ["invalid_api_key", "credentials"],
+  ["UNAUTHENTICATED", "credentials"],
+  ["permission_denied", "access"],
+  ["PERMISSION_DENIED", "access"],
+  ["insufficient_quota", "quota"],
+  ["billing_hard_limit_reached", "quota"],
+  ["billing_not_active", "quota"],
+  ["credit_balance_exhausted", "quota"],
+  ["organization_spend_limit_exceeded", "quota"],
+  ["project_spend_limit_exceeded", "quota"],
+  ["organization_usage_limit_exceeded", "quota"],
+  ["rate_limit_exceeded", "rate"],
+  ["rate_limit_error", "rate"],
+  ["slow_down", "rate"],
+  ["RESOURCE_EXHAUSTED", "limit"],
+  ["model_not_found", "model"],
+  ["NOT_FOUND", "model"],
+  ["invalid_request_error", "request"],
+  ["unsupported_parameter", "request"],
+  ["INVALID_ARGUMENT", "request"],
+  ["content_policy_violation", "policy"],
+  ["moderation_blocked", "policy"],
+]);
+
+async function readDeclineCategory(
+  response: Response,
+): Promise<DeclineCategory | undefined> {
+  const maximum = 16 * 1024;
+  if (
+    response.status < 400 ||
+    !response.body ||
+    Number(response.headers.get("Content-Length")) > maximum
+  ) {
+    void response.body?.cancel().catch(() => undefined);
+    return undefined;
+  }
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    reader = response.body.getReader();
+  } catch {
+    return undefined;
+  }
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timeout = setTimeout(
+      () => reject(new Error("Diagnostic read timeout")),
+      2000,
+    );
+  });
+  try {
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    for (;;) {
+      const { done, value } = await Promise.race([reader.read(), deadline]);
+      if (done) break;
+      length += value.byteLength;
+      if (length > maximum) return undefined;
+      chunks.push(value);
+    }
+    const result = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const error = result?.error;
+    if (!error || typeof error !== "object" || Array.isArray(error))
+      return undefined;
+    for (const code of [error.code, error.status, error.type]) {
+      if (typeof code !== "string") continue;
+      const category = declineCodes.get(code);
+      if (category) return category;
+    }
+  } catch {
+    // Body failure must not turn a definite rejection into an uncertain charge.
+  } finally {
+    clearTimeout(timeout);
+    // Cancellation must not extend the deadline if a stream does not settle.
+    void reader.cancel().catch(() => undefined);
+    try {
+      reader.releaseLock();
+    } catch {
+      // A broken/locked stream must still preserve the HTTP rejection category.
+    }
+  }
+  return undefined;
+}
+
+function declineMessage(status: number, category?: DeclineCategory) {
+  const resolved =
+    category ??
+    (status === 401
+      ? "credentials"
+      : status === 403
+        ? "access"
+        : status === 404
+          ? "model"
+          : status === 402
+            ? "quota"
+            : status === 429
+              ? "limit"
+              : [400, 413, 422].includes(status)
+                ? "request"
+                : undefined);
+  const messages: Record<DeclineCategory, string> = {
+    credentials:
+      "Image provider credentials were rejected. Check the saved API key.",
+    access:
+      "Image provider access was denied. Check account permissions and model access.",
+    quota:
+      "Image provider billing or quota is unavailable. Check the provider account balance and spending limits.",
+    rate: "Image provider rate limit was reached. Please try again later.",
+    limit:
+      "Image provider usage limit was reached. Check account quota and rate limits.",
+    model:
+      "The configured image model or endpoint was not found. Check model availability and access.",
+    request:
+      "The image provider rejected the request settings. Support must check the image configuration.",
+    policy:
+      "The image provider declined this request under its content policy. Try a different prompt or image.",
+  };
+  const message = resolved
+    ? messages[resolved]
+    : "Image generation was declined or unavailable.";
+  return `${message} (HTTP ${status}.) No image usage was charged.`;
+}
+
 async function readProviderJSON(response: Response, maximum: number) {
   try {
     const bytes = await boundedBody(
