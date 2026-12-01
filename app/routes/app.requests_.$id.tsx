@@ -6,6 +6,7 @@ import {
   type LoaderFunctionArgs,
 } from "react-router";
 import { requireMerchant } from "../services/access.server";
+import { PrivateImage } from "../components/private-image";
 import {
   getMerchantRequest,
   merchantRequestHeaders,
@@ -25,61 +26,6 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   return data(
     { job: await getMerchantRequest(shop.id, params.id), demo },
     { headers: merchantRequestHeaders },
-  );
-}
-
-function PrivateImage({
-  id,
-  kind,
-  alt,
-}: {
-  id: string;
-  kind: "source" | "output";
-  alt: string;
-}) {
-  const [url, setUrl] = useState<string>();
-  const [unavailable, setUnavailable] = useState(false);
-  useEffect(() => {
-    const abort = new AbortController();
-    let objectUrl: string | undefined;
-    // App Bridge attaches the Shopify session token to same-origin fetch calls.
-    void fetch(`/app/request-media/${id}?kind=${kind}`, {
-      cache: "no-store",
-      signal: abort.signal,
-    })
-      .then(async (response) => {
-        if (
-          !response.ok ||
-          !response.headers.get("content-type")?.startsWith("image/")
-        )
-          throw new Error("unavailable");
-        const blob = await response.blob();
-        if (abort.signal.aborted) return;
-        objectUrl = URL.createObjectURL(blob);
-        setUrl(objectUrl);
-      })
-      .catch(() => {
-        if (!abort.signal.aborted) setUnavailable(true);
-      });
-    return () => {
-      abort.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [id, kind]);
-  if (unavailable)
-    return (
-      <s-paragraph>This temporary image is no longer available.</s-paragraph>
-    );
-  return url ? (
-    <img
-      src={url}
-      alt={alt}
-      width={1024}
-      height={1024}
-      style={{ maxWidth: "100%", height: "auto" }}
-    />
-  ) : (
-    <s-spinner accessibilityLabel="Loading private image" />
   );
 }
 

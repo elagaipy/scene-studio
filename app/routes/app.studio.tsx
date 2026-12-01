@@ -12,6 +12,7 @@ import {
 import { syncSubscription } from "../services/billing.server";
 import { resolveImageProviderConfig } from "../services/ai-provider-settings.server";
 import { getActiveCustomPlanAssignment } from "../services/custom-plans.server";
+import { PrivateImage } from "../components/private-image";
 import {
   count,
   dashboardLinks,
@@ -280,11 +281,11 @@ export default function Studio() {
           <div>
             <div className="ss-preview">
               {job?.status === "succeeded" && !expired ? (
-                <img
-                  src={`/app/preview/${job.id}`}
+                <PrivateImage
+                  key={`output:${job.id}`}
+                  id={job.id}
+                  kind="output"
                   alt={`${label(job.style)} table styling preview. AI-generated illustration.`}
-                  width={1024}
-                  height={1024}
                 />
               ) : (
                 <div className="ss-preview-copy">
