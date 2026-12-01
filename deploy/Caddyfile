@@ -10,6 +10,13 @@
   @reviewCaptions path /review/walkthrough-20261016/captions.vtt
   @reviewProvenance path /review/walkthrough-20261016/capture-provenance.json
 
+  @generationProofFiles {
+    method GET HEAD
+    path /review/generation-fix-20261201/index.html /review/generation-fix-20261201/generated-preview.png
+  }
+  @generationProofHtml path /review/generation-fix-20261201/index.html
+  @generationProofPng path /review/generation-fix-20261201/generated-preview.png
+
   route {
     redir /review/walkthrough-20261016 /review/walkthrough-20261016/ 308
     handle @reviewFiles {
@@ -30,6 +37,27 @@
       }
     }
     handle /review/walkthrough-20261016/* {
+      respond "Not found" 404
+    }
+    handle @generationProofFiles {
+      route {
+        header {
+          X-Robots-Tag "noindex, nofollow, noarchive"
+          X-Content-Type-Options "nosniff"
+          Referrer-Policy "no-referrer"
+          Cache-Control "no-cache"
+        }
+        header @generationProofHtml >Content-Type "text/html; charset=utf-8"
+        header @generationProofPng >Content-Type "image/png"
+        uri strip_prefix /review/generation-fix-20261201
+        root * /config/review-public/generation-fix-20261201
+        file_server
+      }
+    }
+    handle /review/generation-fix-20261201/* {
+      respond "Not found" 404
+    }
+    handle /review/generation-fix-20261201 {
       respond "Not found" 404
     }
     handle {
